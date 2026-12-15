@@ -20,6 +20,7 @@ import type { Channel } from '@/../configs/channels/channelConfig';
 import { channelSupports, resolveAccountChannel, getChannelLabel } from '@/../configs/channels/channelConfig';
 import * as channelIpc from '@/lib/channels/channelIpc';
 import { tr } from '../../../shared/i18n';
+import { useWorkspaceStore } from '@/store/app/workspaceStore';
 
 interface AccountCardProps {
   account: AccountInfo;
@@ -35,6 +36,22 @@ export default function AccountCard({ account: acc, onReconnect, employeeChatOnl
   const menuRef = useRef<HTMLDivElement>(null);
   const accountChannel = resolveAccountChannel(acc);
   const isFacebookAcc = isFacebook(accountChannel);
+  // The account's browser profile lives on the machine that owns the account: not from an employee (remote) workspace
+  const inRemoteWorkspace = useWorkspaceStore(s => s.workspaces.find(w => w.id === s.activeWorkspaceId)?.type === 'remote');
+  const [openingBrowser, setOpeningBrowser] = useState(false);
+
+  const handleOpenBrowser = async () => {
+    setMenuOpen(false);
+    setOpeningBrowser(true);
+    try {
+      const res = await ipc.fb?.openAccountBrowser({ accountId: acc.zalo_id });
+      if (!res?.success) showNotification(res?.error || tr('Không mở được trình duyệt'), 'error');
+    } catch (err: any) {
+      showNotification(err?.message || tr('Không mở được trình duyệt'), 'error');
+    } finally {
+      setOpeningBrowser(false);
+    }
+  };
   const isZaloAcc = isZalo(accountChannel);
   // Channels without a runtime yet: actions stay disabled, they never fall back to Zalo calls
   const actionRoute = getAccountActionRoute(accountChannel);
@@ -372,6 +389,23 @@ export default function AccountCard({ account: acc, onReconnect, employeeChatOnl
                 </svg>
                 {tr('Mở Chat')}
               </button>
+
+              {isFacebookAcc && !inRemoteWorkspace && (
+                <button
+                  onClick={handleOpenBrowser}
+                  disabled={openingBrowser}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-foreground hover:bg-muted transition-colors disabled:opacity-50"
+                >
+                  {openingBrowser ? (
+                    <Spinner size={4} />
+                  ) : (
+                    <svg width="0.875rem" height="0.875rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 010 20M12 2a15.3 15.3 0 000 20"/>
+                    </svg>
+                  )}
+                  {tr('Mở trình duyệt')}
+                </button>
+              )}
 
               <button
                 onClick={() => {

@@ -19,6 +19,7 @@ import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 import { Dialog, DialogHeader, DialogTitle, Textarea } from '@/components/ui';
 import { markFeatureSeen, useFeatureSeen } from '@/lib/app/settingsSeenTabs';
+import { sharedProxyCount, sharedProxyWarning } from '@/lib/accounts/sharedProxy';
 
 interface AddAccountModalProps {
   onClose: () => void;
@@ -275,6 +276,7 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
             selectedProxyId={selectedProxyId}
             onSelect={setSelectedProxyId}
             onContinue={() => setStep('detail')}
+            channel={channel}
           />
         )}
 
@@ -398,14 +400,17 @@ function ProxySelectStep({
   selectedProxyId,
   onSelect,
   onContinue,
+  channel,
 }: {
   proxies: any[];
   loading: boolean;
   selectedProxyId: number | null;
   onSelect: (id: number | null) => void;
   onContinue: () => void;
+  channel: Channel;
 }) {
   const { setView, setAddAccountModalOpen } = useAppStore();
+  const accounts = useAccountStore((s) => s.accounts);
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle');
   const [testError, setTestError] = useState('');
 
@@ -494,6 +499,10 @@ function ProxySelectStep({
                 <p className="text-xs text-muted-foreground font-mono truncate">
                   {proxy.type.toUpperCase()} · {proxy.host}:{proxy.port}
                 </p>
+                {(() => {
+                  const warning = sharedProxyWarning(sharedProxyCount(accounts, proxy.id, channel), channel);
+                  return warning ? <p className="text-xs text-amber-500 mt-0.5 whitespace-normal">{warning}</p> : null;
+                })()}
               </div>
               {selectedProxyId === proxy.id && (
                 <svg className="ml-auto text-blue-400 flex-shrink-0" width="1rem" height="1rem" viewBox="0 0 24 24" fill="currentColor">

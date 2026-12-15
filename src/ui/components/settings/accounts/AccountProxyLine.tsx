@@ -4,7 +4,8 @@
  * previously the proxy could only be picked at login).
  */
 import React, { useEffect, useState } from 'react';
-import type { AccountInfo } from '@/store/accounts/accountStore';
+import { useAccountStore, type AccountInfo } from '@/store/accounts/accountStore';
+import { sharedProxyCount, sharedProxyWarning } from '@/lib/accounts/sharedProxy';
 import { useApplyAccountProxy } from '@/hooks/accounts/useAccountProxy';
 import { GlobeIcon } from '@/components/common/icons';
 import { Button, RadioGroup } from '@/components/ui';
@@ -40,6 +41,8 @@ export default function AccountProxyLine({ account, proxies, panelId, open, onTo
   onToggle: () => void;
 }) {
   const applyProxy = useApplyAccountProxy();
+  const accounts = useAccountStore(s => s.accounts);
+  const accountChannel = account.channel || 'zalo';
   const current = account.proxy_id ?? null;
   const [choice, setChoice] = useState<number | null>(current);
   const [applying, setApplying] = useState(false);
@@ -99,7 +102,10 @@ export default function AccountProxyLine({ account, proxies, panelId, open, onTo
               ...proxies.map(p => ({
                 value: keyOf(p.id),
                 label: optionLabel(p.id, p.name),
-                description: `${p.type.toUpperCase()} · ${p.host}:${p.port}`,
+                description: [
+                  `${p.type.toUpperCase()} · ${p.host}:${p.port}`,
+                  sharedProxyWarning(sharedProxyCount(accounts, p.id, accountChannel, account.zalo_id), accountChannel),
+                ].filter(Boolean).join(' — '),
                 disabled: applying,
               })),
             ]}
