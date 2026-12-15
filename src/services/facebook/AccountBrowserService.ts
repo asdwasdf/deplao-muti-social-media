@@ -10,6 +10,7 @@ import path from 'path';
 import { resolveLoginProxy, type LoginProxyOption } from './browserLoginProxy';
 import { accountProfileDir, SESSION_MARKER } from './browserProfile/profilePaths';
 import { deviceHeaders, readDevice, readOrCreateDevice, type BrowserDevice } from './browserProfile/device';
+import { promoteLoginProfile } from './browserProfile/profileStore';
 import Logger from '../../utils/Logger';
 
 export interface BrowserContextLike {
@@ -85,7 +86,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class AccountBrowserService {
   private static instance: AccountBrowserService | null = null;
   private records = new Map<string, BrowserRecord>();
-  private launching = new Map<string, Promise<BrowserRecord>>();
+  /** Per-account chain: launch, close and profile swap of one account never overlap (one Chromium per profile dir). */
+  private locks = new Map<string, Promise<unknown>>();
 
   private constructor(private deps: AccountBrowserDeps) {}
 
@@ -98,6 +100,15 @@ export class AccountBrowserService {
     return new AccountBrowserService(deps);
   }
 
+  private exclusive<T>(facebookId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(facebookId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    this.locks.set(facebookId, tail);
+    void tail.then(() => { if (this.locks.get(facebookId) === tail) this.locks.delete(facebookId); });
+    return run;
+  }
+
   /** Opens the account's browser in a window (or focuses it, with a new tab at startUrl). */
   async open(accountId: string, opts: { startUrl?: string } = {}): Promise<OpenResult> {
     try {
@@ -107,34 +118,30 @@ export class AccountBrowserService {
 
       const deadline = Date.now() + (this.deps.busyWaitMs ?? 60_000);
       for (;;) {
-        const pending = this.launching.get(acc.facebookId);
-        if (pending) { await pending.catch(() => {}); continue; }
-        const rec = this.records.get(acc.facebookId);
-        if (!rec) break;
-        if (rec.headless) {
-          // A headless automation run holds the profile: wait for it to finish
-          if (Date.now() >= deadline) return { success: false, error: BUSY_ERROR };
-          await sleep(Math.min(500, Math.max(10, deadline - Date.now())));
-          continue;
-        }
-        if (rec.proxyKey !== proxyKeyOf(proxy)) {
+        const result = await this.exclusive(acc.facebookId, async (): Promise<OpenResult | 'busy'> => {
+          const rec = this.records.get(acc.facebookId);
+          if (rec?.headless) return 'busy';
+          if (rec && rec.proxyKey === proxyKeyOf(proxy)) {
+            const page = await rec.context.newPage();
+            if (opts.startUrl) await page.goto(opts.startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
+            await page.bringToFront?.().catch?.(() => {});
+            return { success: true, alreadyOpen: true, url: opts.startUrl };
+          }
           // Proxy changed in Settings while the window was open: never keep browsing on the old IP
-          await this.close(acc.facebookId);
-          break;
-        }
-        const page = await rec.context.newPage();
-        if (opts.startUrl) await page.goto(opts.startUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => {});
-        await page.bringToFront?.().catch?.(() => {});
-        return { success: true, alreadyOpen: true, url: opts.startUrl };
+          if (rec) await this.closeLocked(acc.facebookId);
+          const fresh = await this.launchLocked(acc, proxy, false);
+          const page = fresh.context.pages()[0] ?? (await fresh.context.newPage());
+          const url = opts.startUrl || 'https://www.facebook.com/';
+          await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch((err: any) => {
+            Logger.warn(`[AccountBrowserService] goto ${url} failed: ${err?.message}`);
+          });
+          return { success: true, url };
+        });
+        if (result !== 'busy') return result;
+        // A headless automation run holds the profile: wait for it to finish
+        if (Date.now() >= deadline) return { success: false, error: BUSY_ERROR };
+        await sleep(Math.min(500, Math.max(10, deadline - Date.now())));
       }
-
-      const rec = await this.launchRecord(acc, proxy, false);
-      const page = rec.context.pages()[0] ?? (await rec.context.newPage());
-      const url = opts.startUrl || 'https://www.facebook.com/';
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30_000 }).catch((err: any) => {
-        Logger.warn(`[AccountBrowserService] goto ${url} failed: ${err?.message}`);
-      });
-      return { success: true, url };
     } catch (err: any) {
       return { success: false, error: err?.message || String(err) };
     }
@@ -144,36 +151,73 @@ export class AccountBrowserService {
   async withPage<T>(accountId: string, fn: (page: any) => Promise<T>): Promise<T> {
     const acc = this.deps.resolveAccount(accountId);
     if (!acc) throw new Error(`Không tìm thấy tài khoản Facebook ${accountId}`);
-    const pending = this.launching.get(acc.facebookId);
-    if (pending) await pending.catch(() => {});
-    const open = this.records.get(acc.facebookId);
-    if (open && !open.headless) {
-      const page = await open.context.newPage();
-      try { return await fn(page); } finally { await page.close().catch(() => {}); }
-    }
-    if (open) throw new Error(BUSY_ERROR);
-    const rec = await this.launchRecord(acc, this.resolveProxy(acc.proxyId), true);
+    const proxy = this.resolveProxy(acc.proxyId);
+    const { page, launched } = await this.exclusive(acc.facebookId, async () => {
+      const open = this.records.get(acc.facebookId);
+      if (open?.headless) throw new Error(BUSY_ERROR);
+      if (open && open.proxyKey !== proxyKeyOf(proxy)) {
+        throw new Error('Trình duyệt của tài khoản đang mở với proxy cũ. Đóng cửa sổ rồi thử lại để chạy qua proxy mới.');
+      }
+      if (open) return { page: await open.context.newPage(), launched: null as BrowserRecord | null };
+      const rec = await this.launchLocked(acc, proxy, true);
+      return { page: rec.context.pages()[0] ?? (await rec.context.newPage()), launched: rec };
+    });
     try {
-      const page = rec.context.pages()[0] ?? (await rec.context.newPage());
       return await fn(page);
     } finally {
-      await this.close(acc.facebookId);
+      if (launched) {
+        await this.exclusive(acc.facebookId, async () => {
+          if (this.records.get(acc.facebookId) === launched) await this.closeLocked(acc.facebookId);
+        });
+      } else {
+        await page.close().catch(() => {});
+      }
     }
   }
 
   async close(accountId?: string): Promise<void> {
     if (!accountId) return this.closeAll();
     const facebookId = this.deps.resolveAccount(accountId)?.facebookId ?? accountId;
-    const rec = this.records.get(facebookId);
-    if (!rec) return;
-    this.records.delete(facebookId);
-    await rec.context.close().catch(() => {});
+    await this.exclusive(facebookId, () => this.closeLocked(facebookId));
   }
 
+  /** Closes every account browser, including ones still launching. */
   async closeAll(): Promise<void> {
-    const all = [...this.records.values()];
-    this.records.clear();
-    await Promise.all(all.map((r) => r.context.close().catch(() => {})));
+    const ids = new Set([...this.records.keys(), ...this.locks.keys()]);
+    await Promise.all([...ids].map((id) => this.exclusive(id, () => this.closeLocked(id))));
+  }
+
+  /**
+   * Makes a finished browser login's profile the account's profile (re-login replaces the old one). Waits for and closes
+   * the account's own browser first. If the swap keeps failing (files still locked), the old profile stays but is marked
+   * so the new saved cookie is seeded into it on the next open. Returns whether the login profile was adopted.
+   */
+  adoptLoginProfile(facebookId: string, tempDir: string, opts: { retries?: number; delayMs?: number } = {}): Promise<boolean> {
+    return this.exclusive(facebookId, async () => {
+      await this.closeLocked(facebookId);
+      const accountDir = accountProfileDir(this.deps.profilesRoot(), facebookId);
+      const retries = opts.retries ?? 5;
+      for (let attempt = 1; ; attempt++) {
+        try {
+          promoteLoginProfile(tempDir, accountDir);
+          return true;
+        } catch (err: any) {
+          if (attempt >= retries) {
+            Logger.warn(`[AccountBrowserService] Could not adopt login profile for ${facebookId}: ${err?.message}`);
+            this.invalidateSession(facebookId);
+            return false;
+          }
+          await sleep((opts.delayMs ?? 400) * attempt);
+        }
+      }
+    });
+  }
+
+  /** The saved cookie changed (new login): seed it into the profile on the next launch. */
+  invalidateSession(facebookId: string): void {
+    try {
+      fs.rmSync(path.join(accountProfileDir(this.deps.profilesRoot(), facebookId), SESSION_MARKER), { force: true });
+    } catch { /* no profile yet */ }
   }
 
   listOpen(): string[] {
@@ -188,33 +232,44 @@ export class AccountBrowserService {
     return resolveLoginProxy(proxyId, (id) => this.deps.getProxyById(id));
   }
 
-  private launchRecord(
+  /** Caller holds the account's lock. */
+  private async closeLocked(facebookId: string): Promise<void> {
+    const rec = this.records.get(facebookId);
+    if (!rec) return;
+    this.records.delete(facebookId);
+    await rec.context.close().catch(() => {});
+  }
+
+  /** Caller holds the account's lock. */
+  private async launchLocked(
     acc: { facebookId: string; internalId: string; proxyId: number | null },
     proxy: LoginProxyOption | undefined,
     headless: boolean,
   ): Promise<BrowserRecord> {
-    const p = (async () => {
-      const dir = accountProfileDir(this.deps.profilesRoot(), acc.facebookId);
-      const marker = path.join(dir, SESSION_MARKER);
-      const needsSeed = !fs.existsSync(marker);
-      const device = readOrCreateDevice(dir, await this.deps.chromeMajor(), this.devicesSharingProxy(acc));
-      Logger.log(`[AccountBrowserService] Launching profile ${acc.facebookId} (headless=${headless}, proxy=${proxy ? 'yes' : 'no'})`);
-      const context = await this.deps.launch(dir, launchOptions(device, proxy, headless, this.deps.executablePath?.() ?? ''));
-      const rec: BrowserRecord = { context, headless, proxyKey: proxyKeyOf(proxy) };
-      context.on('close', () => {
-        if (this.records.get(acc.facebookId) === rec) this.records.delete(acc.facebookId);
-      });
+    const dir = accountProfileDir(this.deps.profilesRoot(), acc.facebookId);
+    const marker = path.join(dir, SESSION_MARKER);
+    const needsSeed = !fs.existsSync(marker);
+    const device = readOrCreateDevice(dir, await this.deps.chromeMajor(), this.devicesSharingProxy(acc));
+    Logger.log(`[AccountBrowserService] Launching profile ${acc.facebookId} (headless=${headless}, proxy=${proxy ? 'yes' : 'no'})`);
+    const context = await this.deps.launch(dir, launchOptions(device, proxy, headless, this.deps.executablePath?.() ?? ''));
+    const rec: BrowserRecord = { context, headless, proxyKey: proxyKeyOf(proxy) };
+    try {
       if (needsSeed) {
-        // Accounts added before profiles existed (or by cookie/password): carry the saved session over once
+        // Accounts added before profiles existed, or whose saved cookie changed: carry the saved session over once
         const cookie = this.deps.getCookie(acc.internalId);
         if (cookie) await context.addCookies(parseCookieString(cookie));
         fs.writeFileSync(marker, String(Date.now()));
       }
-      this.records.set(acc.facebookId, rec);
-      return rec;
-    })();
-    this.launching.set(acc.facebookId, p);
-    return p.finally(() => this.launching.delete(acc.facebookId));
+    } catch (err) {
+      // Never leave a Chromium running (and the profile locked) that nothing tracks
+      await context.close().catch(() => {});
+      throw err;
+    }
+    context.on('close', () => {
+      if (this.records.get(acc.facebookId) === rec) this.records.delete(acc.facebookId);
+    });
+    this.records.set(acc.facebookId, rec);
+    return rec;
   }
 
   private devicesSharingProxy(acc: { facebookId: string; proxyId: number | null }): BrowserDevice[] {

@@ -508,7 +508,12 @@ export function registerFacebookIpc(): void {
     // that www.facebook.com sets via Set-Cookie, so web requests are not blocked.
     const storedCookie = await augmentWebCookies(cookie, httpsAgent);
     const accountId = existing?.id || uuid();
+    const previousCookie = existing?.id ? secureGet(fbCookieKey(existing.id)) : null;
     secureSet(fbCookieKey(accountId), storedCookie);
+    if (previousCookie && previousCookie !== storedCookie) {
+      // Signed in again (cookie / password / browser): the account's browser profile takes the new session on its next open
+      try { require('../../../src/services/facebook/AccountBrowserService').default.getInstance().invalidateSession(fbId); } catch {}
+    }
 
     DatabaseService.getInstance().saveFBAccount({
       id: accountId,

@@ -11,9 +11,9 @@ import fs from 'fs';
 import path from 'path';
 import { resolveLoginProxy } from './browserLoginProxy';
 import AccountBrowserService, { launchOptions } from './AccountBrowserService';
-import { accountProfileDir, loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/profilePaths';
+import { loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/profilePaths';
 import { readOrCreateDevice } from './browserProfile/device';
-import { promoteLoginProfile, removeDirQuiet } from './browserProfile/profileStore';
+import { removeDirQuiet } from './browserProfile/profileStore';
 import { getChromiumMajor } from './browserProfile/chromiumVersion';
 import Logger from '../../utils/Logger';
 import DatabaseService from '../database/DatabaseService';
@@ -63,6 +63,8 @@ type ActiveAttempt = {
   context: import('playwright').BrowserContext | null;
   /** Login profile dir; deleted on cancel/error, moved to the account's profile on success. */
   tempDir: string | null;
+  /** Set once cancel/TTL/finish disposed the attempt; a launch still in flight closes itself when it sees it. */
+  disposed: boolean;
   pollTimer: ReturnType<typeof setInterval> | null;
   expiryTimer: ReturnType<typeof setTimeout> | null;
   proxyId: number | null;
@@ -119,7 +121,7 @@ class BrowserLoginService {
     // Nếu đang active → dispose
     if (this.active?.sessionId === sessionId) {
       this.active.onEvent({ kind: 'cancelled' });
-      await this.disposeActive();
+      await this.disposeAttempt(this.active);
       this.pump();
     }
   }
@@ -133,6 +135,7 @@ class BrowserLoginService {
       sessionId: next.sessionId,
       context: null,
       tempDir: null,
+      disposed: false,
       pollTimer: null,
       expiryTimer: null,
       proxyId: next.params.proxyId ?? null,
@@ -146,7 +149,7 @@ class BrowserLoginService {
     attempt.expiryTimer = setTimeout(() => {
       if (!attempt.done) {
         attempt.onEvent({ kind: 'error', message: 'Phiên đăng nhập hết hạn (15 phút). Vui lòng thử lại.' });
-        this.disposeActive().then(() => this.pump());
+        this.disposeAttempt(attempt).then(() => this.pump());
       }
     }, BROWSER_LOGIN_TTL_MS);
 
@@ -179,6 +182,11 @@ class BrowserLoginService {
         launchOptions(device, proxyOpt, attempt.headless, browserPath),
       );
       attempt.context = context;
+      if (attempt.disposed) {
+        // Cancelled (or expired) while Chromium was starting: do not leave an untracked login window open
+        await context.close().catch(() => {});
+        return;
+      }
 
       const page = context.pages()[0] ?? (await context.newPage());
       attempt.onEvent({ kind: 'navigating' });
@@ -215,7 +223,7 @@ class BrowserLoginService {
       }
       const cookieString = Object.entries(cookieMap).map(([n, v]) => `${n}=${v}`).join('; ');
 
-      await this.keepLoginProfile(attempt, cookieMap.c_user, root);
+      await this.keepLoginProfile(attempt, cookieMap.c_user);
 
       attempt.done = true;
       attempt.onEvent({
@@ -231,7 +239,9 @@ class BrowserLoginService {
         attempt.onEvent({ kind: 'error', message: err.message || String(err) });
       }
     } finally {
-      await this.disposeActive();
+      await this.disposeAttempt(attempt);
+      // Login profile not adopted (cancel, error, failed swap): remove it, also when it was recreated after a cancel
+      if (attempt.tempDir) removeDirQuiet(attempt.tempDir);
       this.pump();
     }
   }
@@ -280,32 +290,31 @@ class BrowserLoginService {
   }
 
   /**
-   * Turns the login profile into the account's profile. A failure here does not fail the login: the cookie is valid,
-   * only the profile is not kept (the account's browser then starts from the saved cookie).
+   * Turns the login profile into the account's profile. A failure here does not fail the login: the cookie is valid;
+   * the old profile (if any) is kept and gets the new cookie seeded on its next open.
    */
-  private async keepLoginProfile(attempt: ActiveAttempt, facebookId: string, root: string): Promise<void> {
+  private async keepLoginProfile(attempt: ActiveAttempt, facebookId: string): Promise<void> {
     const tempDir = attempt.tempDir;
     if (!tempDir) return;
     try {
       fs.writeFileSync(path.join(tempDir, SESSION_MARKER), String(Date.now()));
       if (attempt.context) await attempt.context.close().catch(() => {});
       attempt.context = null;
-      // The account's own browser may be open on the old profile (re-login): close it before replacing the dir
-      await AccountBrowserService.getInstance().close(facebookId);
-      promoteLoginProfile(tempDir, accountProfileDir(root, facebookId));
-      attempt.tempDir = null;
+      if (await AccountBrowserService.getInstance().adoptLoginProfile(facebookId, tempDir)) attempt.tempDir = null;
     } catch (err: any) {
       Logger.warn(`[BrowserLoginService] Could not keep the login profile: ${err.message}`);
     }
   }
 
-  private async disposeActive(): Promise<void> {
-    if (!this.active) return;
-    const a = this.active;
-    this.active = null;
+  private async disposeAttempt(a: ActiveAttempt | null): Promise<void> {
+    if (!a) return;
+    if (this.active === a) this.active = null;
+    if (a.disposed) return;
+    a.disposed = true;
     if (a.pollTimer) clearInterval(a.pollTimer);
     if (a.expiryTimer) clearTimeout(a.expiryTimer);
     try { if (a.context) await a.context.close().catch(() => {}); } catch {}
+    a.context = null;
     if (a.tempDir) removeDirQuiet(a.tempDir);
     this.currentProxyUrl = null;
   }

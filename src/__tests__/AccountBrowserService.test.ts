@@ -175,3 +175,94 @@ describe('launchOptions', () => {
     expect(o.executablePath).toBe('/chrome');
   });
 });
+
+describe('review fixes', () => {
+  const deferred = () => {
+    let resolve!: () => void;
+    const p = new Promise<void>((r) => { resolve = r; });
+    return { p, resolve };
+  };
+
+  test('re-login waits for a pending launch, closes it, then swaps the profile', async () => {
+    const { svc, launch, contexts, root } = setup();
+    const gate = deferred();
+    const real = launch.getMockImplementation()!;
+    launch.mockImplementationOnce(async (d, o) => { await gate.p; return real(d, o); });
+    const opening = svc.open('111');
+    await new Promise((r) => setTimeout(r, 10));
+    const temp = path.join(root, '_login-x');
+    fs.mkdirSync(temp, { recursive: true });
+    fs.writeFileSync(path.join(temp, 'Cookies'), 'new');
+    const adopting = svc.adoptLoginProfile('111', temp);
+    gate.resolve();
+    await opening;
+    await adopting;
+    expect(contexts[0].close).toHaveBeenCalled();
+    expect(svc.listOpen()).toEqual([]);
+    expect(fs.readFileSync(path.join(root, '111', 'Cookies'), 'utf8')).toBe('new');
+  });
+
+  test('a re-login whose swap keeps failing reseeds the new cookie in the old profile', async () => {
+    const { svc, contexts, root } = setup();
+    await svc.open('111');
+    await svc.close('111');
+    const temp = path.join(root, '_login-x');
+    fs.mkdirSync(temp, { recursive: true });
+    const real = fs.renameSync;
+    jest.spyOn(fs, 'renameSync').mockImplementation((a: any, b: any) => {
+      if (String(a) === temp) throw new Error('EBUSY');
+      return real(a, b);
+    });
+    expect(await svc.adoptLoginProfile('111', temp, { retries: 2, delayMs: 1 })).toBe(false);
+    jest.restoreAllMocks();
+    expect(fs.existsSync(path.join(root, '111', 'deplao-session'))).toBe(false);
+    await svc.open('111');
+    expect(contexts[1].addCookies).toHaveBeenCalledTimes(1);
+  });
+
+  test('a saved cookie that changed is seeded into the existing profile', async () => {
+    const { svc, contexts } = setup();
+    await svc.open('111');
+    await svc.close('111');
+    svc.invalidateSession('111');
+    await svc.open('111');
+    expect(contexts[1].addCookies).toHaveBeenCalledTimes(1);
+  });
+
+  test('automation refuses a window that is still on the old proxy', async () => {
+    const { svc, account } = setup();
+    await svc.open('111');
+    account.proxyId = 2;
+    const fn = jest.fn(async () => 1);
+    await expect(svc.withPage('111', fn)).rejects.toThrow(/proxy/i);
+    expect(fn).not.toHaveBeenCalled();
+  });
+
+  test('a failure after launch closes the browser instead of leaving it running', async () => {
+    const { svc, launch, contexts } = setup();
+    const real = launch.getMockImplementation()!;
+    launch.mockImplementationOnce(async (d, o) => {
+      const c: any = await real(d, o);
+      c.addCookies.mockRejectedValueOnce(new Error('bad cookie'));
+      return c;
+    });
+    const r = await svc.open('111');
+    expect(r.success).toBe(false);
+    expect(contexts[0].close).toHaveBeenCalled();
+    expect(svc.listOpen()).toEqual([]);
+  });
+
+  test('closeAll also closes a browser that was still launching', async () => {
+    const { svc, launch, contexts } = setup();
+    const gate = deferred();
+    const real = launch.getMockImplementation()!;
+    launch.mockImplementationOnce(async (d, o) => { await gate.p; return real(d, o); });
+    const opening = svc.open('111');
+    await new Promise((r) => setTimeout(r, 10));
+    const closing = svc.closeAll();
+    gate.resolve();
+    await Promise.all([opening, closing]);
+    expect(contexts[0].close).toHaveBeenCalled();
+    expect(svc.listOpen()).toEqual([]);
+  });
+});
