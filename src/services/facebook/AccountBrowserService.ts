@@ -10,7 +10,7 @@ import path from 'path';
 import { resolveLoginProxy, type LoginProxyOption } from './browserLoginProxy';
 import { accountProfileDir, SESSION_MARKER } from './browserProfile/profilePaths';
 import { deviceHeaders, readDevice, readOrCreateDevice, type BrowserDevice } from './browserProfile/device';
-import { promoteLoginProfile } from './browserProfile/profileStore';
+import { promoteLoginProfile, removeDirQuiet } from './browserProfile/profileStore';
 import Logger from '../../utils/Logger';
 
 export interface BrowserContextLike {
@@ -80,7 +80,7 @@ export function parseCookieString(cookieString: string): any[] {
   });
 }
 
-const proxyKeyOf = (p: LoginProxyOption | undefined) => (p ? `${p.server}|${p.username ?? ''}` : 'direct');
+export const proxyKeyOf = (p: LoginProxyOption | undefined) => (p ? `${p.server}|${p.username ?? ''}` : 'direct');
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class AccountBrowserService {
@@ -210,6 +210,24 @@ export class AccountBrowserService {
           await sleep((opts.delayMs ?? 400) * attempt);
         }
       }
+    });
+  }
+
+  /**
+   * A finished browser login whose window the user keeps open: it becomes the account's browser right away (open() adds
+   * tabs to it), and its profile replaces the account's profile once the user closes the window.
+   */
+  attachLoginWindow(facebookId: string, context: BrowserContextLike, tempDir: string, proxyKey: string): Promise<void> {
+    return this.exclusive(facebookId, async () => {
+      await this.closeLocked(facebookId);
+      const rec: BrowserRecord = { context, headless: false, proxyKey };
+      context.on('close', () => {
+        if (this.records.get(facebookId) === rec) this.records.delete(facebookId);
+        void this.adoptLoginProfile(facebookId, tempDir).then((ok) => {
+          if (!ok) removeDirQuiet(tempDir);
+        });
+      });
+      this.records.set(facebookId, rec);
     });
   }
 

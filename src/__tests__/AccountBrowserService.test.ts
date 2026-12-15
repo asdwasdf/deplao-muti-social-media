@@ -266,3 +266,35 @@ describe('review fixes', () => {
     expect(svc.listOpen()).toEqual([]);
   });
 });
+
+describe('login window kept open', () => {
+  test('the login window becomes the account browser and its profile is adopted when the user closes it', async () => {
+    const { svc, launch, root } = setup();
+    const temp = path.join(root, '_login-k');
+    fs.mkdirSync(temp, { recursive: true });
+    fs.writeFileSync(path.join(temp, 'Cookies'), 'new');
+    const win = new FakeContext();
+    await svc.attachLoginWindow('111', win as any, temp, 'http://h1:1|');
+    const r = await svc.open('111');
+    expect(r).toMatchObject({ success: true, alreadyOpen: true });
+    expect(launch).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(root, '111'))).toBe(false);
+    win.emit('close');
+    await new Promise((res) => setTimeout(res, 20));
+    expect(svc.listOpen()).toEqual([]);
+    expect(fs.readFileSync(path.join(root, '111', 'Cookies'), 'utf8')).toBe('new');
+    expect(fs.existsSync(temp)).toBe(false);
+  });
+
+  test('closing the account browsers on quit still adopts the login profile', async () => {
+    const { svc, root } = setup();
+    const temp = path.join(root, '_login-q');
+    fs.mkdirSync(temp, { recursive: true });
+    const win = new FakeContext();
+    await svc.attachLoginWindow('111', win as any, temp, 'http://h1:1|');
+    await svc.closeAll();
+    await new Promise((res) => setTimeout(res, 20));
+    expect(win.close).toHaveBeenCalled();
+    expect(fs.existsSync(path.join(root, '111'))).toBe(true);
+  });
+});

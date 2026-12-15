@@ -10,7 +10,7 @@ import { resolvePlaywrightBrowserPath } from './FacebookUtils';
 import fs from 'fs';
 import path from 'path';
 import { resolveLoginProxy } from './browserLoginProxy';
-import AccountBrowserService, { launchOptions } from './AccountBrowserService';
+import AccountBrowserService, { launchOptions, proxyKeyOf } from './AccountBrowserService';
 import { loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/profilePaths';
 import { readOrCreateDevice } from './browserProfile/device';
 import { removeDirQuiet } from './browserProfile/profileStore';
@@ -224,7 +224,11 @@ class BrowserLoginService {
       }
       const cookieString = Object.entries(cookieMap).map(([n, v]) => `${n}=${v}`).join('; ');
 
-      await this.keepLoginProfile(attempt, cookieMap.c_user);
+      if (attempt.headless) {
+        await this.keepLoginProfile(attempt, cookieMap.c_user);
+      } else {
+        await this.handOverLoginWindow(attempt, cookieMap.c_user, proxyKeyOf(proxyOpt));
+      }
 
       attempt.done = true;
       attempt.onEvent({
@@ -304,6 +308,25 @@ class BrowserLoginService {
       if (await AccountBrowserService.getInstance().adoptLoginProfile(facebookId, tempDir)) attempt.tempDir = null;
     } catch (err: any) {
       Logger.warn(`[BrowserLoginService] Could not keep the login profile: ${err.message}`);
+    }
+  }
+
+  /**
+   * Visible login: leave the window open for the user (they close it themselves). It becomes the account's browser,
+   * and its profile becomes the account's profile when it is closed.
+   */
+  private async handOverLoginWindow(attempt: ActiveAttempt, facebookId: string, proxyKey: string): Promise<void> {
+    const { tempDir, context } = attempt;
+    if (!tempDir || !context) return;
+    try {
+      fs.writeFileSync(path.join(tempDir, SESSION_MARKER), String(Date.now()));
+      await AccountBrowserService.getInstance().attachLoginWindow(facebookId, context as any, tempDir, proxyKey);
+      // Ownership moved: disposing this attempt must neither close the window nor delete its profile
+      attempt.context = null;
+      attempt.tempDir = null;
+    } catch (err: any) {
+      Logger.warn(`[BrowserLoginService] Could not keep the login window open: ${err.message}`);
+      await this.keepLoginProfile(attempt, facebookId);
     }
   }
 

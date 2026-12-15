@@ -47,7 +47,12 @@ export default function FacebookBrowserLoginTab({ onSuccess, proxyId, onProxyCha
         // Main already saved the account (fb:startBrowserLogin): refresh the list and close the modal
         (async () => {
           try {
-            showNotification(`Đăng nhập thành công: ${event.name || event.facebookId}`, 'success');
+            showNotification(
+              headless
+                ? `Đăng nhập thành công: ${event.name || event.facebookId}`
+                : `Đăng nhập thành công: ${event.name || event.facebookId}. Đã lưu cookie, cửa sổ trình duyệt vẫn mở, bạn tự đóng khi xong.`,
+              'success',
+            );
             const res = await window.electronAPI.fb.getAccounts();
             if (res?.success && res.accounts) setAccounts(res.accounts);
             onSuccess();
@@ -64,7 +69,7 @@ export default function FacebookBrowserLoginTab({ onSuccess, proxyId, onProxyCha
       }
     });
     return off;
-  }, [onSuccess, setAccounts, showNotification]);
+  }, [onSuccess, setAccounts, showNotification, headless]);
 
   const start = async () => {
     if (busy) return;
