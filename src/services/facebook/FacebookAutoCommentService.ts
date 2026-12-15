@@ -29,6 +29,18 @@ import { buildFormData, buildGraphQLRequest, buildPostConfig, parseFBResponse, j
 import { assertFacebookMutationSuccess } from './FacebookGraphQLResult';
 import { uploadAttachment } from './send/FacebookAttachment';
 import { isManagedAutoCommentImagePath, validateAutoCommentImageFile } from './AutoCommentImage';
+import {
+  AutoCommentLimits,
+  AutoCommentQuota,
+  batchWindow,
+  buildQuota,
+  fitsQuota,
+  limitsSettingKey,
+  parseLimits,
+  quotaBlockMessage,
+  startOfLocalDay,
+  validateLimits,
+} from './autoCommentQuota';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -212,6 +224,8 @@ export class FacebookAutoCommentService {
     for (const config of configs) {
       // Skip flows whose account has no cookie / no live service.
       if (!secureGet(fbCookieKey(config.account_id))) continue;
+      // Daily / batch limit reached for this account: wait for the next batch or day.
+      if (this.getQuota(config.account_id).remaining <= 0) continue;
 
       // Don't enqueue another if this account already has pending/running job for this config.
       if (this.activeJobByAccount.get(config.account_id)) {
@@ -386,6 +400,39 @@ export class FacebookAutoCommentService {
   }
 
   // ─── Status / read APIs ────────────────────────────────────────────────────
+
+  // ─── Daily / batch comment limits (per Facebook account) ───────────────────
+
+  getLimits(accountId: string): AutoCommentLimits {
+    return parseLimits(DatabaseService.getInstance().getSetting(limitsSettingKey(accountId)));
+  }
+
+  setLimits(accountId: string, input: Partial<AutoCommentLimits>): AutoCommentLimits {
+    const limits = validateLimits({ ...this.getLimits(accountId), ...input });
+    DatabaseService.getInstance().setSetting(limitsSettingKey(accountId), JSON.stringify(limits));
+    return limits;
+  }
+
+  /** Comments posted by this account since `since`, any log status (`comments` holds only posted ones). */
+  private postedRowsSince(accountId: string, since: number): Array<{ comments: string | null }> {
+    return DatabaseService.getInstance().query<any>(
+      `SELECT l.comments FROM fb_auto_comment_logs l
+       JOIN fb_auto_comment_configs c ON c.id = l.config_id
+       WHERE c.account_id = ? AND l.executed_at >= ?`,
+      [accountId, since],
+    ) || [];
+  }
+
+  getQuota(accountId: string, now: number = Date.now()): AutoCommentQuota {
+    const limits = this.getLimits(accountId);
+    const window = batchWindow(now, limits.batchHours);
+    return buildQuota(
+      limits,
+      this.postedRowsSince(accountId, startOfLocalDay(now)),
+      this.postedRowsSince(accountId, window.start),
+      window,
+    );
+  }
 
   /**
    * Worker-level status. Kept the legacy fields for back-compat with
@@ -597,6 +644,14 @@ export class FacebookAutoCommentService {
       return result;
     }
 
+    const initialQuota = this.getQuota(config.account_id);
+    if (initialQuota.remaining <= 0) {
+      result.success = false;
+      result.errors.push(quotaBlockMessage(initialQuota));
+      return result;
+    }
+    let quotaMessage: string | null = null;
+
     // Số comment / bài: legacy (thiếu field) → mặc định = tất cả mẫu.
     // Mới: cap bởi số mẫu hiện có, tối thiểu 1.
     const perPost = Math.max(
@@ -665,6 +720,16 @@ export class FacebookAutoCommentService {
       }
       if (hasReachedAutoCommentTarget(successfulPosts, config.max_posts_per_run)) break;
       if (commentedPosts.has(post.postId)) continue;
+
+      // Recomputed per post from the saved logs: covers other flows of the account and a batch change mid-run.
+      const quota = this.getQuota(config.account_id);
+      if (!fitsQuota(quota, perPost)) {
+        quotaMessage = quotaBlockMessage(quota);
+        result.success = false;
+        result.errors.push(quotaMessage);
+        Logger.log(`[FacebookAutoCommentService] ${quotaMessage} — account ${config.account_id}`);
+        break;
+      }
 
       // Top N was fixed before this loop. Recently handled posts are skipped,
       // never replaced with older posts outside that newest-N set.
@@ -756,7 +821,7 @@ export class FacebookAutoCommentService {
       await this.delay(3000);
     }
 
-    if (!hasReachedAutoCommentTarget(successfulPosts, config.max_posts_per_run)) {
+    if (!quotaMessage && !hasReachedAutoCommentTarget(successfulPosts, config.max_posts_per_run)) {
       result.success = false;
       if (sortedPosts.length === 0 && result.errors.length === 0) {
         result.errors.push(
