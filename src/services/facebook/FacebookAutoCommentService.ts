@@ -43,6 +43,7 @@ import {
   validateLimits,
 } from './autoCommentQuota';
 import { commentUsageSince, pruneCommentUsage, recordCommentUsage } from './autoCommentUsageStore';
+import { autoCommentAxiosNetwork } from './autoCommentNetwork';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -595,6 +596,7 @@ export class FacebookAutoCommentService {
 
     const service = await FacebookService.getInstance(accountId);
     if (!service?.isConnected()) throw new Error('Phiên Facebook đã hết hạn hoặc chưa kết nối');
+    this.network(service);
 
     const feedUrl = buildFacebookGroupFeedUrl(groupId, feedType);
     const posts = await this.getGroupPosts(service, groupId, limit, feedUrl);
@@ -630,6 +632,13 @@ export class FacebookAutoCommentService {
     if (!service || !service.isConnected()) {
       result.success = false;
       result.errors.push('Account not connected');
+      return result;
+    }
+    try {
+      this.network(service);
+    } catch (err: any) {
+      result.success = false;
+      result.errors.push(err.message);
       return result;
     }
 
@@ -838,6 +847,11 @@ export class FacebookAutoCommentService {
     return result;
   }
 
+  /** Axios network options: requests leave through the account's proxy, never silently direct. */
+  private network(service: FacebookService) {
+    return autoCommentAxiosNetwork(service['proxyId'], service['httpsAgent']);
+  }
+
   /** Lấy bài viết mới nhất từ HTML và response feed của browser đã đăng nhập. */
   private async getGroupPosts(
     service: FacebookService,
@@ -867,6 +881,7 @@ export class FacebookAutoCommentService {
         },
         timeout: 30000,
         maxRedirects: 5,
+        ...this.network(service),
         validateStatus: (s) => s >= 200 && s < 400,
       });
 
@@ -964,7 +979,7 @@ export class FacebookAutoCommentService {
         endpoint: '/webgraphql/query/',
       });
 
-      const response = await axios.post(url, body, { headers, timeout: 15000 });
+      const response = await axios.post(url, body, { headers, timeout: 15000, ...this.network(service) });
       const parsed = parseFBResponse(response.data);
       const name = parsed?.data?.group?.name
         || parsed?.data?.node?.name
@@ -1071,7 +1086,7 @@ export class FacebookAutoCommentService {
         variables,
       });
 
-      const response = await axios.post(url, body, { headers, timeout: 30000 });
+      const response = await axios.post(url, body, { headers, timeout: 30000, ...this.network(service) });
 
       const result = this.parseMutationResponse(response.data);
       assertFacebookMutationSuccess(FRIENDLY_CREATE_COMMENT, result);
