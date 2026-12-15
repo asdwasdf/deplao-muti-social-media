@@ -156,7 +156,8 @@ export type BrowserLoginIpcEvent =
   | { kind: 'captchaDetected' }
   | { kind: 'twofaRequired' }
   | { kind: 'verifying' }
-  | { kind: 'success'; facebookId: string; name: string; cookie: string }
+  /** Account already saved by main; the cookie never reaches the renderer */
+  | { kind: 'success'; facebookId: string; name: string }
   | { kind: 'error'; message: string }
   | { kind: 'cancelled' };
 

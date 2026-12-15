@@ -44,20 +44,10 @@ export default function FacebookBrowserLoginTab({ onSuccess, proxyId, onProxyCha
       setStatusKind(event.kind);
       if (event.kind === 'error') setErrorMsg(event.message);
       if (event.kind === 'success') {
-        // Gọi addAccount để xác thực và lưu cookie vào DB
+        // Main already saved the account (fb:startBrowserLogin): refresh the list and close the modal
         (async () => {
           try {
-            const addRes = await window.electronAPI.fb.addAccount({
-              cookie: event.cookie,
-              proxyId: proxyId ?? null,
-            });
-            if (!addRes?.success) {
-              showNotification(`Lưu tài khoản thất bại: ${addRes?.error}`, 'error');
-              setBusy(false);
-              return;
-            }
-            showNotification(`Đăng nhập thành công: ${addRes.name || addRes.facebookId}`, 'success');
-            // Lấy danh sách account rồi đóng modal
+            showNotification(`Đăng nhập thành công: ${event.name || event.facebookId}`, 'success');
             const res = await window.electronAPI.fb.getAccounts();
             if (res?.success && res.accounts) setAccounts(res.accounts);
             onSuccess();

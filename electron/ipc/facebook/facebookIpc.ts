@@ -23,6 +23,7 @@ import { refreshFacebookAccountAvatar } from '../../../src/services/facebook/Fac
 import { resolveNativeLoginBinaryPath } from '../../../src/services/facebook/FacebookUtils';
 import { NativeLoginWebStepClosedError, runNativeLoginWebStep } from './facebookNativeLoginWebStep';
 import BrowserLoginService, { BrowserLoginEvent } from '../../../src/services/facebook/BrowserLoginService';
+import { toRendererLoginEvent } from '../../../src/services/facebook/browserLoginSave';
 import FileStorageService from '../../../src/services/file/FileStorageService';
 import EventBroadcaster from '../../../src/services/event/EventBroadcaster';
 import Logger from '../../../src/utils/Logger';
@@ -718,7 +719,10 @@ export function registerFacebookIpc(): void {
       const { sessionId } = await service.start(
         { proxyId: params.proxyId ?? null, headless: !!params.headless },
         (ev: BrowserLoginEvent) => {
-          try { event.sender.send('fb:browserLoginEvent', { sessionId, event: ev }); } catch {}
+          // A successful login is saved as an account here (the cookie stays in main), then the screen is told
+          void toRendererLoginEvent(ev, (cookie) => _addFBAccountCommon(cookie, params.proxyId ?? null)).then((out) => {
+            try { event.sender.send('fb:browserLoginEvent', { sessionId, event: out }); } catch {}
+          });
         }
       );
       return { success: true, sessionId };

@@ -15,6 +15,7 @@ import { loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/pro
 import { readOrCreateDevice } from './browserProfile/device';
 import { removeDirQuiet } from './browserProfile/profileStore';
 import { getChromiumMajor } from './browserProfile/chromiumVersion';
+import { isLoginComplete, isVerificationUrl } from './browserLoginState';
 import Logger from '../../utils/Logger';
 import DatabaseService from '../database/DatabaseService';
 
@@ -260,12 +261,12 @@ class BrowserLoginService {
           const hasUser = cUser?.value?.length > 0;
           const hasXs = xs?.value?.length > 0;
           Logger.log(`[BrowserLoginService] Poll cookies: c_user=${!!cUser?.value} (${cUser?.value?.substring(0,8)}...), xs=${!!xs?.value}, url=${page.url().substring(0,60)}`);
-          // Detect 2FA / checkpoint URL changes
-          const url = page.url();
-          if (/checkpoint|checkpoint\//.test(url) || /two_step/.test(url)) {
-            attempt.onEvent({ kind: 'twofaRequired' });
-          }
-          if (hasUser && hasXs) {
+          // Facebook sets c_user/xs before checkpoint / 2FA is finished: keep the window open until every tab has left
+          // those pages, or the user is cut off mid-verification
+          const urls = attempt.context!.pages().map((p: any) => p.url()).filter((u: string) => /facebook\.com/.test(u));
+          if (!urls.length) urls.push(page.url());
+          if (urls.some(isVerificationUrl)) attempt.onEvent({ kind: 'twofaRequired' });
+          if (urls.every((u: string) => isLoginComplete(u, hasUser, hasXs))) {
             if (attempt.pollTimer) {
               clearInterval(attempt.pollTimer);
               attempt.pollTimer = null;
