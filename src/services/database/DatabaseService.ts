@@ -53,6 +53,7 @@ import { dbReads } from './read/DbReadClient';
 import { walCheckpoints } from './checkpoint/WalCheckpointClient';
 import { ioPressureRemainingMs } from '../../utils/startup/ioPressure';
 import { tr } from '../../shared/i18n';
+import { AUTO_COMMENT_USAGE_SCHEMA } from '../facebook/autoCommentUsageStore';
 
 /** One SELECT statement of the read plan: 'all' = query(), 'get' = queryOne(). */
 type ReadStep = { op: 'all' | 'get'; sql: string; params: any[] };
@@ -1826,6 +1827,9 @@ class DatabaseService {
             this.exec(`ALTER TABLE fb_auto_comment_logs ADD COLUMN job_id TEXT DEFAULT NULL`);
             this.exec(`CREATE INDEX IF NOT EXISTS idx_fb_auto_comment_logs_job ON fb_auto_comment_logs(job_id)`);
         }
+
+        // Auto Comment usage per account (daily / batch limits); independent of flows on purpose.
+        this.exec(AUTO_COMMENT_USAGE_SCHEMA);
 
         // Per-execution job (one row per run of a flow). Scheduler/manual share the same table.
         this.exec(`

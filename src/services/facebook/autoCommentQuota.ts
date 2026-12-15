@@ -103,8 +103,23 @@ export function buildQuota(
   batchRows: LogRow[],
   window: { start: number; end: number },
 ): AutoCommentQuota {
-  const dayUsed = sumPostedComments(dayRows);
-  const batchUsed = sumPostedComments(batchRows);
+  return buildQuotaFromCounts(limits, sumPostedComments(dayRows), sumPostedComments(batchRows), window);
+}
+
+/** Comments posted on each post by a flow: configured count capped by non-empty templates, at least 1. */
+export function commentsPerPost(config: { comments: string[]; comment_count_per_post?: number | null }): number {
+  const available = (config.comments || []).filter((text) => typeof text === 'string' && text.trim().length > 0).length;
+  const configured = config.comment_count_per_post;
+  const wanted = Number.isFinite(configured) && (configured ?? 0) > 0 ? Math.floor(configured as number) : available;
+  return Math.max(1, Math.min(available, wanted));
+}
+
+export function buildQuotaFromCounts(
+  limits: AutoCommentLimits,
+  dayUsed: number,
+  batchUsed: number,
+  window: { start: number; end: number },
+): AutoCommentQuota {
   const dayRemaining = Math.max(0, limits.dailyLimit - dayUsed);
   const batchRemaining = Math.max(0, limits.batchLimit - batchUsed);
   return {

@@ -33,7 +33,8 @@ import {
   AutoCommentLimits,
   AutoCommentQuota,
   batchWindow,
-  buildQuota,
+  buildQuotaFromCounts,
+  commentsPerPost,
   fitsQuota,
   limitsSettingKey,
   parseLimits,
@@ -41,6 +42,7 @@ import {
   startOfLocalDay,
   validateLimits,
 } from './autoCommentQuota';
+import { commentUsageSince, pruneCommentUsage, recordCommentUsage } from './autoCommentUsageStore';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -166,6 +168,12 @@ export class FacebookAutoCommentService {
   start(): void {
     if (this.workerEnabled) return;
     recoverInterruptedAutoCommentJobs(DatabaseService.getInstance());
+    try {
+      // Only today's and the current batch's usage is ever read; keep two days.
+      pruneCommentUsage((sql, params) => DatabaseService.getInstance().run(sql, params), Date.now() - 2 * 86_400_000);
+    } catch (err: any) {
+      Logger.warn(`[FacebookAutoCommentService] Usage prune failed: ${err.message}`);
+    }
     this.workerEnabled = true;
     this.lastTickError = '';
     Logger.log('[FacebookAutoCommentService] Worker started');
@@ -224,8 +232,9 @@ export class FacebookAutoCommentService {
     for (const config of configs) {
       // Skip flows whose account has no cookie / no live service.
       if (!secureGet(fbCookieKey(config.account_id))) continue;
-      // Daily / batch limit reached for this account: wait for the next batch or day.
-      if (this.getQuota(config.account_id).remaining <= 0) continue;
+      // Not enough daily / batch quota for one post of this flow: wait for the next batch or day
+      // (no job row, no feed fetch).
+      if (!fitsQuota(this.getQuota(config.account_id), commentsPerPost(config))) continue;
 
       // Don't enqueue another if this account already has pending/running job for this config.
       if (this.activeJobByAccount.get(config.account_id)) {
@@ -413,23 +422,15 @@ export class FacebookAutoCommentService {
     return limits;
   }
 
-  /** Comments posted by this account since `since`, any log status (`comments` holds only posted ones). */
-  private postedRowsSince(accountId: string, since: number): Array<{ comments: string | null }> {
-    return DatabaseService.getInstance().query<any>(
-      `SELECT l.comments FROM fb_auto_comment_logs l
-       JOIN fb_auto_comment_configs c ON c.id = l.config_id
-       WHERE c.account_id = ? AND l.executed_at >= ?`,
-      [accountId, since],
-    ) || [];
-  }
-
   getQuota(accountId: string, now: number = Date.now()): AutoCommentQuota {
     const limits = this.getLimits(accountId);
     const window = batchWindow(now, limits.batchHours);
-    return buildQuota(
+    const db = DatabaseService.getInstance();
+    const queryOne = (sql: string, params: any[]) => db.queryOne<any>(sql, params);
+    return buildQuotaFromCounts(
       limits,
-      this.postedRowsSince(accountId, startOfLocalDay(now)),
-      this.postedRowsSince(accountId, window.start),
+      commentUsageSince(queryOne, accountId, startOfLocalDay(now)),
+      commentUsageSince(queryOne, accountId, window.start),
       window,
     );
   }
@@ -644,8 +645,9 @@ export class FacebookAutoCommentService {
       return result;
     }
 
+    // Checked before any group feed is fetched: a run that cannot post even one post must not scrape Facebook.
     const initialQuota = this.getQuota(config.account_id);
-    if (initialQuota.remaining <= 0) {
+    if (!fitsQuota(initialQuota, commentsPerPost(config))) {
       result.success = false;
       result.errors.push(quotaBlockMessage(initialQuota));
       return result;
@@ -654,15 +656,7 @@ export class FacebookAutoCommentService {
 
     // Số comment / bài: legacy (thiếu field) → mặc định = tất cả mẫu.
     // Mới: cap bởi số mẫu hiện có, tối thiểu 1.
-    const perPost = Math.max(
-      1,
-      Math.min(
-        comments.length,
-        Number.isFinite(config.comment_count_per_post) && (config.comment_count_per_post ?? 0) > 0
-          ? Math.floor(config.comment_count_per_post as number)
-          : comments.length,
-      ),
-    );
+    const perPost = commentsPerPost(config);
     const pickMode: 'random' | 'sequential' = config.comment_pick_mode === 'random' ? 'random' : 'sequential';
     // Sequential: chỉ số chung cho cả job (xoay vòng giữa các bài).
     let seqCursor = 0;
@@ -806,6 +800,11 @@ export class FacebookAutoCommentService {
       };
 
       this.saveLog(log, jobId);
+      try {
+        recordCommentUsage((sql, params) => DatabaseService.getInstance().run(sql, params), config.account_id, postedComments.length, log.executed_at);
+      } catch (err: any) {
+        Logger.error(`[FacebookAutoCommentService] Error recording comment usage: ${err.message}`);
+      }
       result.logs.push(log);
       commentedPosts.add(post.postId);
       postsAttempted++;
