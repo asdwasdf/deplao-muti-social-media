@@ -58,6 +58,7 @@ type ActiveAttempt = {
   pollTimer: ReturnType<typeof setInterval> | null;
   expiryTimer: ReturnType<typeof setTimeout> | null;
   proxyId: number | null;
+  headless: boolean;
   onEvent: (ev: BrowserLoginEvent) => void;
   done: boolean;
 };
@@ -127,6 +128,7 @@ class BrowserLoginService {
       pollTimer: null,
       expiryTimer: null,
       proxyId: next.params.proxyId ?? null,
+      headless: !!next.params.headless,
       onEvent: next.onEvent,
       done: false,
     };
@@ -161,7 +163,8 @@ class BrowserLoginService {
 
       const browser = await playwright.chromium.launch({
         executablePath: browserPath,
-        headless: !!attempt.proxyId ? true : false, // mặc định headed để user thấy, force headless nếu qua proxy
+        // Theo lựa chọn của user (mặc định hiện cửa sổ); proxy áp dụng ở context nên không cần ép headless
+        headless: attempt.headless,
         args: [
           '--no-sandbox',
           '--disable-blink-features=AutomationControlled',
