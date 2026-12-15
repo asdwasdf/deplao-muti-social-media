@@ -7,6 +7,7 @@
 import { EventEmitter } from 'events';
 import { v4 as uuid } from 'uuid';
 import { resolvePlaywrightBrowserPath } from './FacebookUtils';
+import { resolveLoginProxy } from './browserLoginProxy';
 import Logger from '../../utils/Logger';
 import DatabaseService from '../database/DatabaseService';
 
@@ -154,28 +155,9 @@ class BrowserLoginService {
       const browserPath = resolvePlaywrightBrowserPath();
       Logger.log(`[BrowserLoginService] Launching Chromium: ${browserPath}`);
 
-      // Resolve proxy
-      let proxyOpt: { server: string; username?: string; password?: string } | undefined;
-      if (attempt.proxyId) {
-        try {
-          const proxy = DatabaseService.getInstance().getProxyById(attempt.proxyId);
-          if (proxy) {
-            if (proxy.type === 'socks4') {
-              // Playwright không hỗ trợ SOCKS4, warn
-              Logger.warn(`[BrowserLoginService] Proxy ${proxy.name} dùng SOCKS4, Playwright chỉ hỗ trợ SOCKS5. Fallback về no proxy.`);
-            } else {
-              proxyOpt = {
-                server: `${proxy.type}://${proxy.host}:${proxy.port}`,
-                username: proxy.username || undefined,
-                password: proxy.password || undefined,
-              };
-              this.currentProxyUrl = proxyOpt.server;
-            }
-          }
-        } catch (err: any) {
-          Logger.warn(`[BrowserLoginService] Không resolve được proxy ${attempt.proxyId}: ${err.message}`);
-        }
-      }
+      // Resolve proxy (throws rather than silently using the real IP)
+      const proxyOpt = resolveLoginProxy(attempt.proxyId, (id) => DatabaseService.getInstance().getProxyById(id));
+      if (proxyOpt) this.currentProxyUrl = proxyOpt.server;
 
       const browser = await playwright.chromium.launch({
         executablePath: browserPath,
