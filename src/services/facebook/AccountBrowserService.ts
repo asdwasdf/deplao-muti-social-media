@@ -9,7 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { resolveLoginProxy, type LoginProxyOption } from './browserLoginProxy';
 import { accountProfileDir, SESSION_MARKER } from './browserProfile/profilePaths';
-import { deviceHeaders, readDevice, readOrCreateDevice, type BrowserDevice } from './browserProfile/device';
+import { deviceHeaders, readDevice, readOrCreateDevice, recordClientHints, type BrowserDevice } from './browserProfile/device';
 import { promoteLoginProfile, removeDirQuiet } from './browserProfile/profileStore';
 import Logger from '../../utils/Logger';
 
@@ -19,6 +19,7 @@ export interface BrowserContextLike {
   addCookies(cookies: any[]): Promise<void>;
   close(): Promise<void>;
   on(event: 'close', fn: () => void): any;
+  on(event: 'request', fn: (req: any) => void): any;
 }
 
 export interface AccountBrowserDeps {
@@ -72,9 +73,30 @@ export function launchOptions(
     viewport: device.viewport,
     locale: 'vi-VN',
     timezoneId: 'Asia/Ho_Chi_Minh',
-    extraHTTPHeaders: deviceHeaders(device),
+    extraHTTPHeaders: {
+      ...deviceHeaders(device),
+      // Headless Chromium adds "HeadlessChrome" to its brands: send what the visible browser recorded instead
+      ...(headless && device.secChUa ? { 'sec-ch-ua': device.secChUa } : {}),
+    },
     ...(proxy ? { proxy } : {}),
   };
+}
+
+/**
+ * Visible browsers only: remember the sec-ch-ua Chromium really sends to Facebook, so the messaging client and headless
+ * runs can send the same one.
+ */
+export function recordClientHintsFrom(context: BrowserContextLike, profileDir: string): void {
+  let last = '';
+  context.on('request', (req: any) => {
+    try {
+      if (!/^https:\/\/([a-z0-9-]+\.)*facebook\.com\//i.test(req.url())) return;
+      const value = req.headers()['sec-ch-ua'];
+      if (!value || value === last || /HeadlessChrome/i.test(value)) return;
+      last = value;
+      recordClientHints(profileDir, value);
+    } catch { /* never break browsing over this */ }
+  });
 }
 
 /** "a=1; b=2" → Playwright cookies on .facebook.com. */
@@ -279,6 +301,7 @@ export class AccountBrowserService {
     Logger.log(`[AccountBrowserService] Launching profile ${acc.facebookId} (headless=${headless}, proxy=${proxy ? 'yes' : 'no'})`);
     const context = await this.deps.launch(dir, launchOptions(device, proxy, headless, this.deps.executablePath?.() ?? '', dir));
     const rec: BrowserRecord = { context, headless, proxyKey: proxyKeyOf(proxy) };
+    if (!headless) recordClientHintsFrom(context, dir);
     try {
       if (needsSeed) {
         // Accounts added before profiles existed, or whose saved cookie changed: carry the saved session over once

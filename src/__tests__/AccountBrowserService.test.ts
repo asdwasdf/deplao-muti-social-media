@@ -300,3 +300,28 @@ describe('login window kept open', () => {
     expect(fs.existsSync(path.join(root, '111'))).toBe(true);
   });
 });
+
+describe('client hints', () => {
+  const req = (url: string, secChUa: string) => ({ url: () => url, headers: () => ({ 'sec-ch-ua': secChUa }) });
+
+  test('the visible browser records the sec-ch-ua it really sends to Facebook', async () => {
+    const { svc, contexts, root } = setup();
+    await svc.open('111');
+    contexts[0].emit('request', req('https://www.facebook.com/ajax/x', '"Not)A;Brand";v="99", "Chromium";v="151"'));
+    expect(JSON.parse(fs.readFileSync(path.join(root, '111', 'deplao-device.json'), 'utf8')).secChUa)
+      .toBe('"Not)A;Brand";v="99", "Chromium";v="151"');
+  });
+
+  test('headless runs never record (Chromium adds HeadlessChrome) and reuse the recorded value', async () => {
+    const { svc, launch, contexts, root } = setup();
+    await svc.open('111');
+    contexts[0].emit('request', req('https://www.facebook.com/', '"Not)A;Brand";v="99", "Chromium";v="140"'));
+    await svc.close('111');
+    await svc.withPage('111', async () => {
+      contexts[1].emit('request', req('https://www.facebook.com/', '"Chromium";v="140", "HeadlessChrome";v="140"'));
+    });
+    expect(launch.mock.calls[1][1].extraHTTPHeaders['sec-ch-ua']).toBe('"Not)A;Brand";v="99", "Chromium";v="140"');
+    expect(JSON.parse(fs.readFileSync(path.join(root, '111', 'deplao-device.json'), 'utf8')).secChUa)
+      .toBe('"Not)A;Brand";v="99", "Chromium";v="140"');
+  });
+});

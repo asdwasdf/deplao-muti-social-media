@@ -13,6 +13,7 @@ import {
   generateSessionId, generateClientId
 } from './FacebookUtils';
 import Logger from '../../utils/Logger';
+import { fbUserAgent } from './accountDevice';
 
 const FB_MQTT_ENDPOINT = 'wss://edge-chat.facebook.com/chat';
 const FB_TOPICS = ['/t_ms', '/thread_typing', '/orca_typing_notifications', '/orca_presence'];
@@ -212,7 +213,7 @@ export class FacebookMQTTListener extends EventEmitter {
     const wsHeaders = {
           'Cookie': this.dataFB.cookieFacebook,
           'Origin': 'https://www.facebook.com',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'User-Agent': fbUserAgent(this.dataFB.cookieFacebook),
           'Host': 'edge-chat.facebook.com',
         };
 

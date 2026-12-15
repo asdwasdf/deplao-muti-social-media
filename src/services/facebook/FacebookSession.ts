@@ -8,6 +8,7 @@ import axios from 'axios';
 import { FBSessionData } from './FacebookTypes';
 import { dataSplit } from './FacebookUtils';
 import Logger from '../../utils/Logger';
+import { fbUserAgent, fbDeviceHeaders } from './accountDevice';
 
 const FB_HOME_URL = 'https://www.facebook.com/';
 
@@ -41,14 +42,11 @@ export function fbHeaders(cookie: string): Record<string, string> {
     'accept-language': 'vi-VN,vi;q=0.9,en-US;q=0.6,en;q=0.5',
     'cache-control': 'max-age=0',
     'cookie': cookie,
-    'sec-ch-ua': '"Chromium";v="140", "Not=A?Brand";v="24", "Google Chrome";v="140"',
-    'sec-ch-ua-mobile': '?0',
-    'sec-ch-ua-platform': '"Windows"',
+    ...fbDeviceHeaders(cookie),
     'sec-fetch-dest': 'document',
     'sec-fetch-mode': 'navigate',
     'sec-fetch-site': 'same-origin',
     'upgrade-insecure-requests': '1',
-    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
   };
 }
 
@@ -401,7 +399,7 @@ async function tryFetchCdnRedirect(cookie: string, userId: string, httpsAgent?: 
   try {
     const response = await axios.head(`https://www.facebook.com/${userId}/picture?type=large`, {
       headers: {
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'user-agent': fbUserAgent(cookie),
         'cookie': cookie,
       },
       timeout: 15000,
@@ -433,7 +431,7 @@ async function tryFetchCdnRedirect(cookie: string, userId: string, httpsAgent?: 
   try {
     const response = await axios.head(`https://www.facebook.com/${userId}/picture?type=large`, {
       headers: {
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'user-agent': fbUserAgent(cookie),
         'cookie': cookie,
       },
       timeout: 15000,
@@ -494,7 +492,7 @@ async function tryFetchMbasic(cookie: string, userId: string, httpsAgent?: any):
   try {
     const response = await axios.get(`https://mbasic.facebook.com/${userId}`, {
       headers: {
-        'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'user-agent': fbUserAgent(cookie),
         'cookie': cookie,
         'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       },

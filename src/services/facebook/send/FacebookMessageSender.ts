@@ -12,6 +12,7 @@ import { buildFormData, buildPostConfig, parseFBResponse, genThreadingId, rateLi
 import { parseFacebookResponse, assertFacebookMutationSuccess } from '../FacebookGraphQLResult';
 import { isFacebookRefusal } from './facebookSendFallback';
 import Logger from '../../../utils/Logger';
+import { fbUserAgent } from '../accountDevice';
 
 const SEND_URL = 'https://www.facebook.com/messaging/send/';
 const UNSEND_URL = 'https://www.facebook.com/messaging/unsend_message/';
@@ -239,7 +240,7 @@ export async function addReaction(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
@@ -297,7 +298,7 @@ export async function editMessage(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
@@ -358,7 +359,7 @@ export async function forwardMessage(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
@@ -416,7 +417,7 @@ export async function pinMessage(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
@@ -473,7 +474,7 @@ export async function unpinMessage(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
@@ -532,7 +533,7 @@ export async function createPoll(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
@@ -590,7 +591,7 @@ export async function votePoll(
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Content-Length': String(formBody.length),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Accept': '*/*',
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',

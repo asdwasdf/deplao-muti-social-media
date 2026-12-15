@@ -1727,6 +1727,8 @@ app.whenReady().then(async () => {
     try {
       const removed = require('../src/services/facebook/BrowserLoginService').cleanupAbandonedLoginProfiles();
       if (removed) console.log(`[main] removed ${removed} abandoned Facebook login profile(s)`);
+      // Learn the bundled Chromium version now, so the messaging client sends the same UA as the account browsers
+      void require('../src/services/facebook/browserProfile/chromiumVersion').getChromiumMajor();
     } catch (err: any) {
       console.error('[main] login profile cleanup error:', err?.message || err);
     }

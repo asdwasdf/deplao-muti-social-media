@@ -20,6 +20,7 @@ import { fbHeaders } from '../FacebookSession';
 import Logger from '../../../utils/Logger';
 import { tr } from '../../../shared/i18n';
 import { isFacebookVideoFileUrl } from '../../../shared/facebook/facebookVideoStream';
+import { fbUserAgent } from '../accountDevice';
 
 export { isFacebookVideoFileUrl };
 
@@ -352,7 +353,6 @@ const PAGE_GAP_MS = 800;
 const PAGE_TIMEOUT_MS = 20_000;
 const PAGE_MAX_BYTES = 15 * 1024 * 1024;
 const MAX_HOPS = 5;
-const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
 interface LoadedPage {
   html?: string;
@@ -529,7 +529,7 @@ export class FacebookSharedVideoResolver {
   /** fb.watch → facebook.com: one hop without the account's cookies (they belong to facebook.com only). */
   private async followShortLink(url: string): Promise<string | null> {
     try {
-      const response = await this.request(url, { 'user-agent': BROWSER_UA, accept: 'text/html' }, 0);
+      const response = await this.request(url, { 'user-agent': fbUserAgent(this.ctx.session()?.cookieFacebook), accept: 'text/html' }, 0);
       const location = response.headers?.location;
       return location ? new URL(String(location), url).toString() : null;
     } catch (err: any) {

@@ -10,7 +10,7 @@ import { resolvePlaywrightBrowserPath } from './FacebookUtils';
 import fs from 'fs';
 import path from 'path';
 import { resolveLoginProxy } from './browserLoginProxy';
-import AccountBrowserService, { launchOptions, proxyKeyOf } from './AccountBrowserService';
+import AccountBrowserService, { launchOptions, proxyKeyOf, recordClientHintsFrom } from './AccountBrowserService';
 import { loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/profilePaths';
 import { readOrCreateDevice } from './browserProfile/device';
 import { removeDirQuiet } from './browserProfile/profileStore';
@@ -183,6 +183,7 @@ class BrowserLoginService {
         launchOptions(device, proxyOpt, attempt.headless, browserPath, tempDir),
       );
       attempt.context = context;
+      if (!attempt.headless) recordClientHintsFrom(context as any, tempDir);
       if (attempt.disposed) {
         // Cancelled (or expired) while Chromium was starting: do not leave an untracked login window open
         await context.close().catch(() => {});

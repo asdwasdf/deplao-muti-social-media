@@ -12,6 +12,8 @@ export interface BrowserDevice {
   userAgent: string;
   platform: DevicePlatform;
   viewport: { width: number; height: number };
+  /** sec-ch-ua exactly as the account's visible browser sent it (Chromium's brand list changes with every version). */
+  secChUa?: string;
 }
 
 export const DEVICE_FILE = 'deplao-device.json';
@@ -34,7 +36,7 @@ export function hostPlatform(nodePlatform: string = process.platform): DevicePla
   return 'Linux';
 }
 
-function userAgentFor(platform: DevicePlatform, major: number): string {
+export function userAgentFor(platform: DevicePlatform, major: number): string {
   return `Mozilla/5.0 (${OS_TOKEN[platform]}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
@@ -79,13 +81,28 @@ export function readOrCreateDevice(
 ): BrowserDevice {
   const existing = readDevice(profileDir);
   if (existing && existing.platform === platform && existing.viewport) {
-    const current: BrowserDevice = { userAgent: userAgentFor(platform, chromeMajor), platform, viewport: existing.viewport };
-    if (existing.userAgent !== current.userAgent || Object.keys(existing).length !== 3) writeDevice(profileDir, current);
+    const userAgent = userAgentFor(platform, chromeMajor);
+    const sameEngine = existing.userAgent === userAgent;
+    const current: BrowserDevice = {
+      userAgent,
+      platform,
+      viewport: existing.viewport,
+      // Recorded hints belong to one Chromium version: drop them when the engine changed
+      ...(sameEngine && existing.secChUa ? { secChUa: existing.secChUa } : {}),
+    };
+    if (JSON.stringify(existing) !== JSON.stringify(current)) writeDevice(profileDir, current);
     return current;
   }
   const device = pickDevice(chromeMajor, avoid, Math.random, platform);
   writeDevice(profileDir, device);
   return device;
+}
+
+/** Saves the sec-ch-ua the account's visible browser really sent, for the messaging client and headless runs. */
+export function recordClientHints(profileDir: string, secChUa: string): void {
+  const existing = readDevice(profileDir);
+  if (!existing || existing.secChUa === secChUa) return;
+  writeDevice(profileDir, { ...existing, secChUa });
 }
 
 /** Only the language: client hints (sec-ch-ua*) are left to Chromium so they match navigator.userAgentData. */

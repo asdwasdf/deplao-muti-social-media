@@ -15,6 +15,7 @@ import {
 } from '../FacebookGraphQLResult';
 import Logger from '../../../utils/Logger';
 import { tr } from '../../../shared/i18n';
+import { fbUserAgent } from '../accountDevice';
 
 const GRAPHQL_URL = 'https://www.facebook.com/api/graphql/';
 
@@ -71,7 +72,7 @@ export async function createNote(
       headers: {
         'Host': 'www.facebook.com',
         'Content-Type': 'application/x-www-form-urlencoded',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+        'User-Agent': fbUserAgent(dataFB.cookieFacebook),
         'Origin': 'https://www.facebook.com',
         'Referer': 'https://www.facebook.com/',
         'Cookie': dataFB.cookieFacebook,
