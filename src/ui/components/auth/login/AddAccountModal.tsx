@@ -3,7 +3,7 @@ import ipc from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { useAppStore } from '@/store/app/appStore';
 import { useEmployeeStore } from '@/store/employee/employeeStore';
-import {ZaloIcon, MessengerLogo, TelegramIcon} from '../../common/avatars/ChannelBadge';
+import {ZaloIcon, FacebookLogo, TelegramIcon} from '../../common/avatars/ChannelBadge';
 import { CHANNEL, isFacebook, isTelegramBot, isTelegramUser } from '@/lib/channels/channelHelper';
 import { CHANNEL_CONFIG, type Channel } from '../../../../configs/channels/channelConfig';
 import { BrandLogo } from '@/components/common/brand/BrandLogo';
@@ -186,8 +186,8 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
                 onClick={() => handleSelectChannel('facebook')}
                 className="flex flex-col items-center justify-start gap-3 px-4 py-5 rounded-2xl border-2 border-input hover:border-blue-400 hover:bg-blue-400/10 bg-muted/50 transition-colors group relative press-lg"
               >
-                <div className="w-14 h-14 rounded-full bg-[#A033FF]/15 flex items-center justify-center group-hover:bg-[#A033FF]/25 transition-colors">
-                  <MessengerLogo size={32} />
+                <div className="w-14 h-14 rounded-full bg-[#1877F2]/15 flex items-center justify-center group-hover:bg-[#1877F2]/25 transition-colors">
+                  <FacebookLogo size={32} />
                 </div>
                 <div className="text-center">
                   <p className="text-foreground font-semibold text-sm">Facebook</p>
