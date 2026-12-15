@@ -1,46 +1,55 @@
 import fs from 'fs';
 import path from 'path';
 
-/** The "device" one account's profile shows Facebook. Chosen once per profile, then fixed. */
+export type DevicePlatform = 'Windows' | 'macOS' | 'Linux';
+
+/**
+ * The "device" one account's profile shows Facebook. The OS is always the machine's real OS: Chromium reports it in
+ * navigator.platform and in its client hints anyway, so a UA claiming another OS would contradict them. What differs
+ * per account is the screen size; the Chrome version follows the bundled engine.
+ */
 export interface BrowserDevice {
   userAgent: string;
-  platform: 'Windows' | 'macOS';
-  secChUaPlatform: string;
-  secChUa: string;
+  platform: DevicePlatform;
   viewport: { width: number; height: number };
 }
 
 export const DEVICE_FILE = 'deplao-device.json';
 
-const OS_TOKEN: Record<BrowserDevice['platform'], string> = {
+const OS_TOKEN: Record<DevicePlatform, string> = {
   Windows: 'Windows NT 10.0; Win64; x64',
   macOS: 'Macintosh; Intel Mac OS X 10_15_7',
+  Linux: 'X11; Linux x86_64',
 };
 
-const VIEWPORTS: Record<BrowserDevice['platform'], Array<[number, number]>> = {
+const VIEWPORTS: Record<DevicePlatform, Array<[number, number]>> = {
   Windows: [[1280, 800], [1366, 768], [1440, 900], [1536, 864], [1920, 1080]],
   macOS: [[1280, 800], [1440, 900], [1920, 1080]],
+  Linux: [[1280, 800], [1366, 768], [1440, 900], [1600, 900], [1920, 1080]],
 };
 
-function makeDevice(platform: BrowserDevice['platform'], [width, height]: [number, number], major: number): BrowserDevice {
-  return {
-    // The Chrome major must equal the real engine's, otherwise the UA contradicts the browser
-    userAgent: `Mozilla/5.0 (${OS_TOKEN[platform]}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
-    platform,
-    secChUaPlatform: `"${platform}"`,
-    secChUa: `"Chromium";v="${major}", "Not=A?Brand";v="24", "Google Chrome";v="${major}"`,
-    viewport: { width, height },
-  };
+export function hostPlatform(nodePlatform: string = process.platform): DevicePlatform {
+  if (nodePlatform === 'win32') return 'Windows';
+  if (nodePlatform === 'darwin') return 'macOS';
+  return 'Linux';
 }
 
-const sameDevice = (a: BrowserDevice, b: BrowserDevice) =>
+function userAgentFor(platform: DevicePlatform, major: number): string {
+  return `Mozilla/5.0 (${OS_TOKEN[platform]}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
+}
+
+const sameScreen = (a: BrowserDevice, b: BrowserDevice) =>
   a.platform === b.platform && a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height;
 
-/** Picks a device, avoiding those of other accounts behind the same proxy when the pool allows it. */
-export function pickDevice(chromeMajor: number, avoid: BrowserDevice[], rand: () => number = Math.random): BrowserDevice {
-  const all = (Object.keys(VIEWPORTS) as BrowserDevice['platform'][])
-    .flatMap((p) => VIEWPORTS[p].map((v) => makeDevice(p, v, chromeMajor)));
-  const free = all.filter((d) => !avoid.some((a) => sameDevice(a, d)));
+/** Picks a device for this machine's OS, avoiding the screens of other accounts behind the same proxy when possible. */
+export function pickDevice(
+  chromeMajor: number,
+  avoid: BrowserDevice[],
+  rand: () => number = Math.random,
+  platform: DevicePlatform = hostPlatform(),
+): BrowserDevice {
+  const all = VIEWPORTS[platform].map(([width, height]) => ({ userAgent: userAgentFor(platform, chromeMajor), platform, viewport: { width, height } }));
+  const free = all.filter((d) => !avoid.some((a) => sameScreen(a, d)));
   const pool = free.length ? free : all;
   return pool[Math.min(pool.length - 1, Math.floor(rand() * pool.length))];
 }
@@ -53,21 +62,33 @@ export function readDevice(profileDir: string): BrowserDevice | null {
   }
 }
 
-/** The profile's device, created on first use and never re-rolled afterwards. */
-export function readOrCreateDevice(profileDir: string, chromeMajor: number, avoid: BrowserDevice[]): BrowserDevice {
-  const existing = readDevice(profileDir);
-  if (existing) return existing;
-  const device = pickDevice(chromeMajor, avoid);
+function writeDevice(profileDir: string, device: BrowserDevice): void {
   fs.mkdirSync(profileDir, { recursive: true });
   fs.writeFileSync(path.join(profileDir, DEVICE_FILE), JSON.stringify(device, null, 2));
+}
+
+/**
+ * The profile's device. Created on first use; afterwards the screen stays the same, the UA follows the engine's
+ * version, and a device made for another OS (older versions faked Windows everywhere) is re-picked for this machine.
+ */
+export function readOrCreateDevice(
+  profileDir: string,
+  chromeMajor: number,
+  avoid: BrowserDevice[],
+  platform: DevicePlatform = hostPlatform(),
+): BrowserDevice {
+  const existing = readDevice(profileDir);
+  if (existing && existing.platform === platform && existing.viewport) {
+    const current: BrowserDevice = { userAgent: userAgentFor(platform, chromeMajor), platform, viewport: existing.viewport };
+    if (existing.userAgent !== current.userAgent || Object.keys(existing).length !== 3) writeDevice(profileDir, current);
+    return current;
+  }
+  const device = pickDevice(chromeMajor, avoid, Math.random, platform);
+  writeDevice(profileDir, device);
   return device;
 }
 
-export function deviceHeaders(d: BrowserDevice): Record<string, string> {
-  return {
-    'sec-ch-ua': d.secChUa,
-    'sec-ch-ua-platform': d.secChUaPlatform,
-    'sec-ch-ua-mobile': '?0',
-    'accept-language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
-  };
+/** Only the language: client hints (sec-ch-ua*) are left to Chromium so they match navigator.userAgentData. */
+export function deviceHeaders(_d: BrowserDevice): Record<string, string> {
+  return { 'accept-language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7' };
 }

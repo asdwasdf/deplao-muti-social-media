@@ -55,11 +55,19 @@ const BROWSER_ARGS = [
 
 export const BUSY_ERROR = 'Trình duyệt của tài khoản đang được tác vụ tự động sử dụng, thử lại sau.';
 
-export function launchOptions(device: BrowserDevice, proxy: LoginProxyOption | undefined, headless: boolean, executablePath: string): Record<string, any> {
+export function launchOptions(
+  device: BrowserDevice,
+  proxy: LoginProxyOption | undefined,
+  headless: boolean,
+  executablePath: string,
+  profileDir: string,
+): Record<string, any> {
   return {
     executablePath,
     headless,
-    args: BROWSER_ARGS,
+    // Keep the disk cache inside the profile: on Linux Chromium otherwise writes it under ~/.cache, where it is never
+    // moved with the profile nor deleted with it
+    args: [...BROWSER_ARGS, `--disk-cache-dir=${path.join(profileDir, 'DiskCache')}`],
     userAgent: device.userAgent,
     viewport: device.viewport,
     locale: 'vi-VN',
@@ -269,7 +277,7 @@ export class AccountBrowserService {
     const needsSeed = !fs.existsSync(marker);
     const device = readOrCreateDevice(dir, await this.deps.chromeMajor(), this.devicesSharingProxy(acc));
     Logger.log(`[AccountBrowserService] Launching profile ${acc.facebookId} (headless=${headless}, proxy=${proxy ? 'yes' : 'no'})`);
-    const context = await this.deps.launch(dir, launchOptions(device, proxy, headless, this.deps.executablePath?.() ?? ''));
+    const context = await this.deps.launch(dir, launchOptions(device, proxy, headless, this.deps.executablePath?.() ?? '', dir));
     const rec: BrowserRecord = { context, headless, proxyKey: proxyKeyOf(proxy) };
     try {
       if (needsSeed) {

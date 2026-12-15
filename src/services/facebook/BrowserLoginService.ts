@@ -180,7 +180,7 @@ class BrowserLoginService {
       const device = readOrCreateDevice(tempDir, await getChromiumMajor(), []);
       const context = await playwright.chromium.launchPersistentContext(
         tempDir,
-        launchOptions(device, proxyOpt, attempt.headless, browserPath),
+        launchOptions(device, proxyOpt, attempt.headless, browserPath, tempDir),
       );
       attempt.context = context;
       if (attempt.disposed) {

@@ -167,10 +167,12 @@ describe('AccountBrowserService.withPage', () => {
 describe('launchOptions', () => {
   test('locale, timezone and platform header', () => {
     const d = pickDevice(140, [], () => 0.99);
-    const o: any = launchOptions(d, { server: 'http://h:1' }, true, '/chrome');
+    const o: any = launchOptions(d, { server: 'http://h:1' }, true, '/chrome', '/r/111');
     expect(o.locale).toBe('vi-VN');
     expect(o.timezoneId).toBe('Asia/Ho_Chi_Minh');
-    expect(o.extraHTTPHeaders['sec-ch-ua-platform']).toBe(d.secChUaPlatform);
+    expect(o.extraHTTPHeaders['sec-ch-ua-platform']).toBeUndefined();
+    // Chromium's disk cache stays inside the profile, so it moves and is deleted with it (Linux puts it in ~/.cache otherwise)
+    expect(o.args).toContain(`--disk-cache-dir=${path.join('/r/111', 'DiskCache')}`);
     expect(o.proxy).toEqual({ server: 'http://h:1' });
     expect(o.executablePath).toBe('/chrome');
   });

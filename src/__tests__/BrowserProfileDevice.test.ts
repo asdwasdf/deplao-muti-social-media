@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { accountProfileDir, loginTempDir, profilesRoot } from '../services/facebook/browserProfile/profilePaths';
-import { deviceHeaders, pickDevice, readOrCreateDevice, type BrowserDevice } from '../services/facebook/browserProfile/device';
+import { deviceHeaders, hostPlatform, pickDevice, readDevice, readOrCreateDevice } from '../services/facebook/browserProfile/device';
 
 describe('profile paths', () => {
   test('profiles live next to the workspace media folder', () => {
@@ -24,38 +24,52 @@ describe('profile paths', () => {
 });
 
 describe('device', () => {
-  test('UA and client hints carry the engine major version and platform', () => {
-    const d = pickDevice(140, [], () => 0);
-    expect(d.userAgent).toContain('Chrome/140.0.0.0');
-    expect(d.secChUa).toContain('v="140"');
-    expect(d.secChUaPlatform).toBe(`"${d.platform}"`);
-    expect(d.userAgent).toContain(d.platform === 'Windows' ? 'Windows NT 10.0' : 'Mac OS X');
+  const tmpDir = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-')), 'p');
+
+  test('the device OS is the real machine OS, so UA and navigator.platform agree', () => {
+    expect(hostPlatform('linux')).toBe('Linux');
+    expect(hostPlatform('win32')).toBe('Windows');
+    expect(hostPlatform('darwin')).toBe('macOS');
+    const linux = pickDevice(151, [], () => 0, 'Linux');
+    expect(linux.userAgent).toBe('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36');
+    expect(linux.platform).toBe('Linux');
+    expect(pickDevice(151, [], () => 0, 'Windows').userAgent).toContain('Windows NT 10.0; Win64; x64');
+    expect(pickDevice(151, [], () => 0, 'macOS').userAgent).toContain('Macintosh; Intel Mac OS X 10_15_7');
   });
 
-  test('avoids devices already used by accounts on the same proxy', () => {
-    const all: BrowserDevice[] = [];
-    for (let i = 0; i < 50; i++) {
-      const d = pickDevice(140, [], () => i / 50);
-      if (!all.some((a) => a.platform === d.platform && a.viewport.width === d.viewport.width && a.viewport.height === d.viewport.height)) all.push(d);
-    }
-    const left = all.pop()!;
-    for (const r of [0, 0.3, 0.6, 0.99]) {
-      const d = pickDevice(140, all, () => r);
-      expect([d.platform, d.viewport]).toEqual([left.platform, left.viewport]);
+  test('accounts on the same proxy get different screens when possible', () => {
+    const first = pickDevice(151, [], () => 0, 'Linux');
+    for (const r of [0, 0.5, 0.99]) {
+      expect(pickDevice(151, [first], () => r, 'Linux').viewport).not.toEqual(first.viewport);
     }
   });
 
-  test('device is written once and never re-rolled', () => {
-    const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-')), 'p');
-    const first = readOrCreateDevice(dir, 140, []);
+  test('device is kept across opens', () => {
+    const dir = tmpDir();
+    const first = readOrCreateDevice(dir, 151, [], 'Linux');
     expect(fs.existsSync(path.join(dir, 'deplao-device.json'))).toBe(true);
-    expect(readOrCreateDevice(dir, 150, [])).toEqual(first);
+    expect(readOrCreateDevice(dir, 151, [], 'Linux')).toEqual(first);
   });
 
-  test('headers follow the device platform', () => {
-    const mac = pickDevice(140, [], () => 0.99);
-    const h = deviceHeaders({ ...mac, platform: 'macOS', secChUaPlatform: '"macOS"' });
-    expect(h['sec-ch-ua-platform']).toBe('"macOS"');
-    expect(h['sec-ch-ua-mobile']).toBe('?0');
+  test('a Chromium update refreshes the UA version but keeps the screen', () => {
+    const dir = tmpDir();
+    const first = readOrCreateDevice(dir, 151, [], 'Linux');
+    const later = readOrCreateDevice(dir, 152, [], 'Linux');
+    expect(later.userAgent).toContain('Chrome/152.0.0.0');
+    expect(later.viewport).toEqual(first.viewport);
+    expect(readDevice(dir)!.userAgent).toContain('Chrome/152.0.0.0');
+  });
+
+  test('a profile created with another OS than the machine is re-picked for this machine', () => {
+    const dir = tmpDir();
+    readOrCreateDevice(dir, 151, [], 'Windows');
+    const fixed = readOrCreateDevice(dir, 151, [], 'Linux');
+    expect(fixed.platform).toBe('Linux');
+    expect(fixed.userAgent).toContain('X11; Linux x86_64');
+  });
+
+  test('client hints are left to Chromium so headers match navigator.userAgentData', () => {
+    const h = deviceHeaders(pickDevice(151, [], () => 0, 'Linux'));
+    expect(h).toEqual({ 'accept-language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7' });
   });
 });
