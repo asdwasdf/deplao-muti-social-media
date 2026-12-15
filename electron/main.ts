@@ -1978,6 +1978,11 @@ app.on('before-quit', (event) => {
   } catch {}
 
   try {
+    // Facebook account browsers: close their profiles so Chromium flushes them before the app exits
+    void require('../src/services/facebook/AccountBrowserService').default.getInstance().closeAll();
+  } catch {}
+
+  try {
     // Close DB completely — releases file handles so NSIS installer can update safely.
     // forceFlush() only does WAL checkpoint; close() also releases locks on .db/.wal/.shm.
     DatabaseService.getInstance().close();

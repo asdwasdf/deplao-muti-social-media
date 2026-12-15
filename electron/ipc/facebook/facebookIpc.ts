@@ -1773,6 +1773,25 @@ export function registerFacebookIpc(): void {
     }
   });
 
+  ipcMain.handle('fb:debugOpenTabWithCookie', async (_event, { accountId, url }: { accountId: string; url: string }) => {
+    try {
+      const { BrowserDebugService } = require('../../../src/services/facebook/BrowserDebugService');
+      return await BrowserDebugService.getInstance().openTabWithCookie(accountId, url);
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  /** The account's own browser profile (dashboard account card → "Mở trình duyệt"). */
+  ipcMain.handle('fb:openAccountBrowser', async (_event, { accountId, startUrl }: { accountId: string; startUrl?: string }) => {
+    try {
+      const AccountBrowserService = require('../../../src/services/facebook/AccountBrowserService').default;
+      return await AccountBrowserService.getInstance().open(String(accountId || ''), { startUrl });
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  });
+
   // accountId omitted → close all. accountId given → close only that one.
   ipcMain.handle('fb:debugCloseBrowser', async (_event, { accountId }: { accountId?: string } = {}) => {
     try {

@@ -1149,6 +1149,8 @@ declare global {
         runMessengerLiteWebStep: (params: { sessionId: string }) => Promise<NativeLoginIpcResult>;
         cancelMessengerLiteLogin: (params: { sessionId: string }) => Promise<{ success: boolean }>;
         startBrowserLogin: (params: { proxyId?: number | null; headless?: boolean }) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
+        /** Opens the account's own Chromium profile (its proxy, its device); focuses it when already open. */
+        openAccountBrowser: (params: { accountId: string; startUrl?: string }) => Promise<{ success: boolean; alreadyOpen?: boolean; url?: string; error?: string }>;
         cancelBrowserLogin: (params: { sessionId: string }) => Promise<{ success: boolean; error?: string }>;
         onBrowserLoginEvent: (cb: (data: { sessionId: string; event: BrowserLoginIpcEvent }) => void) => () => void;
         removeAccount:        (params: { accountId: string }) => Promise<{ success: boolean; error?: string }>;

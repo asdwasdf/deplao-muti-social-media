@@ -810,6 +810,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     runMessengerLiteWebStep: (params: { sessionId: string }) => ipcRenderer.invoke('fb:runMessengerLiteWebStep', params),
     cancelMessengerLiteLogin: (params: { sessionId: string }) => ipcRenderer.invoke('fb:cancelMessengerLiteLogin', params),
     startBrowserLogin: (params: { proxyId?: number | null; headless?: boolean }) => ipcRenderer.invoke('fb:startBrowserLogin', params),
+    openAccountBrowser: (params: { accountId: string; startUrl?: string }) => ipcRenderer.invoke('fb:openAccountBrowser', params),
     cancelBrowserLogin: (params: { sessionId: string }) => ipcRenderer.invoke('fb:cancelBrowserLogin', params),
     onBrowserLoginEvent: (cb: (data: { sessionId: string; event: any }) => void) => {
       const handler = (_e: any, payload: any) => cb(payload);

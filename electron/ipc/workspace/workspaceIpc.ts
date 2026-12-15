@@ -338,6 +338,14 @@ export function registerWorkspaceIpc(mainWindow: BrowserWindow | null): void {
                 // DB / media: the local workspace running in the background stays the same when switching to / leaving an employee (remote) workspace;
                 // when switching between two local workspaces, the main DB + media switch with it
                 const prevMainDbPath = runInRuntimeScope(() => DatabaseService.getInstance().getDbPath());
+                // Facebook account browsers run on the current workspace's profiles: close them before the local workspace changes
+                if (result.workspace.type !== 'remote') {
+                    try {
+                        await require('../../../src/services/facebook/AccountBrowserService').default.getInstance().closeAll();
+                    } catch (err: any) {
+                        Logger.warn(`[workspaceIpc] closing account browsers failed: ${err?.message || err}`);
+                    }
+                }
                 const runtimeChanged = await syncWorkspaceDatabases();
 
                 // Re-hook HttpRelayService into EventBroadcaster (clearBeforeSendHooks removed them)
