@@ -1,7 +1,9 @@
 /**
  * FacebookTypes.ts
- * Tất cả TypeScript interfaces và types cho Facebook integration
+ * All TypeScript interfaces and types for the Facebook integration
  */
+
+import type { FbTemplate } from '../../shared/facebook/facebookTemplate';
 
 // ─── Session & Auth ───────────────────────────────────────────────────────────
 
@@ -57,8 +59,8 @@ export interface FBLoginResult {
 export type FBAccountStatus = 'connected' | 'disconnected' | 'connecting' | 'error' | 'cookie_expired' | 'max_retries';
 
 export interface FBAccountRecord {
-  id: string;             // UUID nội bộ
-  facebook_id: string;    // ID số của Facebook user
+  id: string;             // Internal UUID
+  facebook_id: string;    // Numeric ID of the Facebook user
   name: string;
   avatar_url: string;
   cookie_encrypted: string;
@@ -74,7 +76,7 @@ export interface FBAccountRecord {
 export type FBThreadType = 'group' | 'user';
 
 export interface FBThread {
-  id: string;               // thread_fbid từ Facebook
+  id: string;               // thread_fbid from Facebook
   account_id: string;
   name: string;
   type: FBThreadType;
@@ -83,6 +85,8 @@ export interface FBThread {
   last_message_preview?: string;
   last_message_at?: number;
   unread_count: number;
+  /** The conversation list answer had an unread count (unread_count 0 is then real, not a missing field). */
+  unread_known?: boolean;
   is_muted: boolean;
   metadata?: Record<string, any>;
   synced_at?: number;
@@ -114,7 +118,7 @@ export interface FBAttachment {
 }
 
 export interface FBMessage {
-  id: string;               // messageID từ Facebook (mid.xxx)
+  id: string;               // messageID from Facebook (mid.xxx)
   account_id: string;
   thread_id: string;
   sender_id: string;
@@ -150,6 +154,10 @@ export interface FBMessageRecord {
 
 export interface FBSendOptions {
   replyToMessageId?: string;
+  /** @mentions: user id + UTF-16 offset / length inside the body (group messages). */
+  mentions?: Array<{ userId: string; offset: number; length: number }>;
+  /** Sticker id (sent instead of text). */
+  stickerId?: string;
   typeAttachment?: 'gif' | 'image' | 'video' | 'file' | 'audio';
   attachmentId?: string | number;
   attachmentIds?: Array<{ id: string | number; type: 'gif' | 'image' | 'video' | 'file' | 'audio' }>;
@@ -161,6 +169,18 @@ export interface FBSendResult {
   messageId?: string;
   timestamp?: number;
   error?: string;
+  /**
+   * fbchat-v2 2.3.2: an E2EE send whose server acknowledgement timed out. The
+   * message may have been delivered, so it is reported as not successful, is
+   * not cached as locally sent and must not be retried automatically.
+   * `messageId` is set so a later echo can be matched.
+   */
+  uncertain?: boolean;
+  /**
+   * Facebook answered the send with an error: no message was created, so the message may be sent another way
+   * (send/facebookSendFallback.ts). Never set for a timeout / lost connection.
+   */
+  rejected?: boolean;
 }
 
 // ─── Attachment Upload ────────────────────────────────────────────────────────
@@ -217,6 +237,8 @@ export interface FBMQTTAttachment {
   mediaSha256?: string;
   /** Encrypted media SHA256 hash (base64) for E2EE decryption */
   mediaEncSha256?: string;
+  /** Page template message (attachmentType 'template'): text, images, buttons, carousel: see shared/facebook/facebookTemplate.ts */
+  template?: FbTemplate;
 }
 
 export interface FBMQTTMessage {
@@ -236,6 +258,8 @@ export interface FBMQTTMessage {
   replyToMessageId?: string;
   /** Sender ID of the message being replied to */
   replyToSenderId?: string;
+  /** Text of the message being replied to, as the bridge sends it with the reply */
+  replyToText?: string;
   // ─── E2EE fields (set when message comes from E2EE bridge) ──────────────
   /** E2EE chat JID (e.g. "100012345678@msgr") - only for 1:1 encrypted messages */
   chatJid?: string;
@@ -243,6 +267,15 @@ export interface FBMQTTMessage {
   senderJid?: string;
   /** Whether this message was decrypted by the E2EE bridge */
   isE2EE?: boolean;
+  /** Content the bridge cannot display (view once, payment…) → replacement text, no empty bubble is saved */
+  unsupported?: string;
+  /** Self-delete timer on Messenger (ms, encrypted chats): Messenger deletes the message, Deplao keeps it and shows the timer */
+  ttl?: number;
+  /**
+   * Thread kind when the source really knows it (MQTT thread key, bridge thread type, E2EE chat JID). `type` above can be a
+   * guess; only this value may create the thread row / set the conversation type.
+   */
+  threadKind?: 'user' | 'group';
 }
 
 // ─── E2EE Bridge Types ───────────────────────────────────────────────────────
@@ -297,6 +330,8 @@ export interface FBE2EESendPayload {
 export interface FBE2EESendResult {
   messageId?: string;
   timestampMs?: number;
+  /** 'unknown' when the bridge timed out waiting for the server (fbchat-v2 2.3.2). */
+  deliveryStatus?: 'acknowledged' | 'unknown';
 }
 
 /** E2EE message shape from bridge - normalized before passing to handleIncomingMessage */
@@ -311,10 +346,17 @@ export interface FBE2EEMessageRaw {
   mentions?: any[];
   attachments?: any[];
   type: 'e2ee';
+  /** Content type the bridge cannot display yet (view_once, payment, contact…) */
+  unsupported?: string;
+  /** Disappearing timer of the chat the message carries (seconds; counted after reading when disappearAfterRead) */
+  disappearSeconds?: number;
+  disappearAfterRead?: boolean;
   /** Original message being replied to (if this message is a reply) */
   replyTo?: {
     messageId: string;
     senderId: string;
+    /** Quoted text (bridge ReplyTo.text) */
+    text?: string;
   };
 }
 

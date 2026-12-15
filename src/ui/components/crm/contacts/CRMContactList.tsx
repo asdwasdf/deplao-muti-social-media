@@ -1,17 +1,24 @@
-import React, { useRef, useState, useEffect, useCallback } from 'react';
-import type { CRMContact } from '@/store/crmStore';
-import type { ContactTypeFilter, GenderFilter, BirthdayFilter } from '@/store/crmStore';
-import type { LabelData } from '@/store/appStore';
-import { useAppStore } from '@/store/appStore';
-import type { LocalLabelItem } from '@/components/common/LocalLabelSelector';
+import React, { useState, useCallback, useMemo } from 'react';
+import { toLocalMediaUrl } from '@/lib/media/localMedia';
+import { reportBrokenAvatar } from '@/lib/contacts/contactRefresh';
+import type { CRMContact } from '@/store/crm/crmStore';
+import type { ContactTypeFilter, GenderFilter, BirthdayFilter } from '@/store/crm/crmStore';
+import type { LabelData } from '@/store/app/appStore';
+import { useAppStore } from '@/store/app/appStore';
+import type { LocalLabelItem } from '@/components/common/inputs/LocalLabelSelector';
 import ZaloLabelBadge from '../tags/ZaloLabelBadge';
-import { UserProfilePopup } from '@/components/common/UserProfilePopup';
-import PhoneDisplay from '@/components/common/PhoneDisplay';
-import GroupAvatar from '@/components/common/GroupAvatar';
+import { UserProfilePopup } from '@/components/common/profile/UserProfilePopup';
+import PhoneDisplay from '@/components/common/inputs/PhoneDisplay';
+import GroupAvatar from '@/components/common/avatars/GroupAvatar';
 import PageLoading from '@/components/common/PageLoading';
-import { CalendarIcon, ClockIcon, CloseIcon, CloudIcon, EditIcon, FolderIcon, GhostIcon, GiftIcon, HardDriveIcon, PhoneIcon, StarIcon, TagIcon, UserCheckIcon, UserIcon, UsersIcon } from '@/components/common/icons';
-import { CHANNEL } from '@/lib/channelHelper';
-import type { Channel } from '../../../../configs/channelConfig';
+import { EditIcon, GhostIcon, PhoneIcon, UserCheckIcon, UsersIcon } from '@/components/common/icons';
+import { CHANNEL } from '@/lib/channels/channelHelper';
+import type { Channel } from '../../../../configs/channels/channelConfig';
+import PeerInitials from '@/components/common/avatars/PeerInitials';
+import { tr, appLocale } from '../../../../shared/i18n';
+import { trx } from '@/lib/i18n/trx';
+import { Button, DropdownMenu, DropdownMenuItem, MultiSelect, Select, Input, type MultiSelectItem } from '@/components/ui';
+import LabelMultiSelect from '@/components/common/labels/LabelMultiSelect';
 
 
 
@@ -47,61 +54,61 @@ function PaginationBar({ page, totalPages, total, pageSize, onPageChange, onPage
   };
 
   return (
-    <div className="flex items-center justify-between px-4 py-2 border-t border-gray-700 flex-shrink-0">
+    <div className="flex items-center justify-between px-4 py-2 border-t border-border flex-shrink-0">
       <div className="flex items-center gap-2">
-        <span className="text-[11px] text-gray-500">{total.toLocaleString('vi-VN')} liên hệ</span>
+        <span className="text-11 text-subtle-foreground">{trx('{{v1}} liên hệ', { v1: total.toLocaleString(appLocale()) })}</span>
         {onPageSizeChange && (
-          <select
+          <Select controlSize="sm"
             value={pageSize}
             onChange={e => onPageSizeChange(Number(e.target.value))}
-            className="bg-gray-800 border border-gray-600 rounded px-1.5 py-0.5 text-[11px] text-gray-300 focus:outline-none focus:border-blue-500 cursor-pointer">
+>
             {[50, 100, 200, 500].map(s => (
-              <option key={s} value={s}>{s}/trang</option>
+              <option key={s} value={s}>{tr('{{s}}/trang', { s })}</option>
             ))}
-          </select>
+          </Select>
         )}
       </div>
       <div className="flex items-center gap-1">
         <button disabled={page === 0} onClick={() => onPageChange(0)}
-          className="px-1.5 py-1 rounded bg-gray-700 text-xs text-gray-300 hover:bg-gray-600 disabled:opacity-30">«</button>
+          className="px-1.5 py-1 rounded bg-muted text-xs text-foreground/80 hover:bg-accent disabled:opacity-30 press">«</button>
         <button disabled={page === 0} onClick={() => onPageChange(page - 1)}
-          className="px-1.5 py-1 rounded bg-gray-700 text-xs text-gray-300 hover:bg-gray-600 disabled:opacity-30">‹</button>
+          className="px-1.5 py-1 rounded bg-muted text-xs text-foreground/80 hover:bg-accent disabled:opacity-30 press">‹</button>
 
         {getPageNumbers().map((p, i) =>
           p === '...' ? (
             <button key={`e${i}`} onClick={() => setShowJump(v => !v)}
-              className="px-1.5 py-1 text-xs text-gray-500 hover:text-gray-300 cursor-pointer">…</button>
+              className="px-1.5 py-1 text-xs text-subtle-foreground hover:text-foreground/80 cursor-pointer">…</button>
           ) : (
             <button key={p} onClick={() => onPageChange(p)}
-              className={`min-w-[28px] px-1.5 py-1 rounded text-xs font-medium transition-colors ${
+              className={`min-w-7 px-1.5 py-1 rounded text-xs font-medium transition-colors ${
                 p === page
                   ? 'bg-blue-600 text-white'
-                  : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
-              }`}>{p + 1}</button>
+                  : 'bg-muted text-foreground/80 hover:bg-accent'
+              } press`}>{p + 1}</button>
           )
         )}
 
         <button disabled={page >= totalPages - 1} onClick={() => onPageChange(page + 1)}
-          className="px-1.5 py-1 rounded bg-gray-700 text-xs text-gray-300 hover:bg-gray-600 disabled:opacity-30">›</button>
+          className="px-1.5 py-1 rounded bg-muted text-xs text-foreground/80 hover:bg-accent disabled:opacity-30 press">›</button>
         <button disabled={page >= totalPages - 1} onClick={() => onPageChange(totalPages - 1)}
-          className="px-1.5 py-1 rounded bg-gray-700 text-xs text-gray-300 hover:bg-gray-600 disabled:opacity-30">»</button>
+          className="px-1.5 py-1 rounded bg-muted text-xs text-foreground/80 hover:bg-accent disabled:opacity-30 press">»</button>
 
         {showJump && (
           <div className="flex items-center gap-1 ml-2">
-            <input
+            <Input controlSize="sm"
               value={jumpInput}
               onChange={e => setJumpInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') handleJump(); }}
               placeholder="Trang..."
-              className="w-14 bg-gray-800 border border-gray-600 rounded px-1.5 py-1 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 text-center"
+              className="w-14 text-center"
               autoFocus
             />
             <button onClick={handleJump}
-              className="px-2 py-1 rounded bg-blue-600 text-xs text-white hover:bg-blue-700">Đến</button>
+              className="px-2 py-1 rounded bg-blue-600 text-xs text-white hover:bg-blue-700 press">{tr('Đến')}</button>
           </div>
         )}
       </div>
-      <span className="text-[11px] text-gray-500">Trang {page + 1}/{totalPages}</span>
+      <span className="text-11 text-subtle-foreground">{trx('Trang {{v1}}/{{totalPages}}', { v1: page + 1, totalPages })}</span>
     </div>
   );
 }
@@ -139,7 +146,7 @@ interface CRMContactListProps {
   onImportPhones?: () => void;
 }
 
-/** Dropdown to pick labels for filtering - supports Local + Zalo tabs */
+/** Label filter: Deplao and Zalo labels in one list (tabs Tất cả / Deplao / Zalo, same names merged). */
 function LabelFilterDropdown({ allLabels, filterLabelIds, filterLocalLabelIds, onChange, localLabels, supportsZaloLabels }: {
   allLabels: LabelData[];
   filterLabelIds: number[];
@@ -148,384 +155,145 @@ function LabelFilterDropdown({ allLabels, filterLabelIds, filterLocalLabelIds, o
   localLabels?: LocalLabelItem[];
   supportsZaloLabels: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<'local' | 'zalo'>('local');
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-  useEffect(() => { if (!supportsZaloLabels) setTab('local'); }, [supportsZaloLabels]);
-
-  const toggleLocal = (id: number) => onChange({
-    filterLocalLabelIds: filterLocalLabelIds.includes(id)
-      ? filterLocalLabelIds.filter(x => x !== id)
-      : [...filterLocalLabelIds, id],
-  });
-  const toggleZalo = (id: number) => onChange({
-    filterLabelIds: filterLabelIds.includes(id)
-      ? filterLabelIds.filter(x => x !== id)
-      : [...filterLabelIds, id],
-  });
-
-  const activeCount = filterLabelIds.length + filterLocalLabelIds.length;
+  const deplaoLabels = useMemo(
+    () => (localLabels ?? []).map(label => ({ id: label.id, name: label.name, color: label.color, emoji: label.emoji })),
+    [localLabels],
+  );
+  const zaloLabels = useMemo(
+    () => (supportsZaloLabels ? allLabels : []).map(label => ({ id: label.id, name: label.text, color: label.color, emoji: label.emoji })),
+    [allLabels, supportsZaloLabels],
+  );
+  const value = useMemo(() => ({ deplao: filterLocalLabelIds, zalo: filterLabelIds }), [filterLocalLabelIds, filterLabelIds]);
 
   return (
-    <div ref={ref} className="relative flex-shrink-0">
-      <button onClick={() => setOpen(v => !v)}
-        className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border transition-colors ${
-          activeCount > 0 ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-600 text-gray-400 hover:border-gray-500'
-        }`}><TagIcon className="w-4 h-4 inline" /> {activeCount > 0 ? `${activeCount} nhãn` : 'Nhãn'}
-      </button>
-      {open && (
-        <div className="absolute top-full left-0 mt-1 bg-gray-800 border border-gray-600 rounded-xl shadow-xl z-50 min-w-[180px] max-h-64 overflow-hidden flex flex-col">
-          {/* Local / Zalo tabs */}
-          <div className="px-2 pt-1.5 pb-1 border-b border-gray-700/60 flex-shrink-0">
-            <div className="flex bg-gray-700/60 rounded-md p-0.5 gap-0.5">
-              <button onClick={() => setTab('local')}
-                className={`flex-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                  tab === 'local' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
-                }`}><HardDriveIcon className="w-4 h-4 inline" /> Local</button>
-              {supportsZaloLabels && <button onClick={() => setTab('zalo')}
-                className={`flex-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                  tab === CHANNEL.ZALO ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-gray-200'
-                }`}><CloudIcon className="w-4 h-4 inline" /> Zalo</button>}
-            </div>
-          </div>
-          <div className="overflow-y-auto">
-            {tab === 'local' ? (
-              !localLabels?.length
-                ? <p className="text-xs text-gray-400 px-3 py-2">Chưa có Nhãn Local</p>
-                : localLabels.map(label => (
-                    <button key={`local-${label.id}`} onClick={() => toggleLocal(label.id)}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-gray-700 text-left transition-colors">
-                      <span className={`w-3.5 h-3.5 rounded border flex-shrink-0 flex items-center justify-center text-[11px] ${filterLocalLabelIds.includes(label.id) ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-500'}`}>
-                        {filterLocalLabelIds.includes(label.id) && '✓'}
-                      </span>
-                      <span className="flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium"
-                        style={{ backgroundColor: label.color || '#3b82f6', color: label.text_color || '#fff' }}>
-                        {label.emoji && <span className="text-[9px]">{label.emoji}</span>}
-                        <span className="truncate">{label.name}</span>
-                      </span>
-                    </button>
-                  ))
-            ) : (
-              !allLabels.length
-                ? <p className="text-xs text-gray-400 px-3 py-2">Chưa có nhãn Zalo</p>
-                : allLabels.map(label => (
-                    <button key={label.id} onClick={() => toggleZalo(label.id)}
-                      className="w-full flex items-center gap-2 px-3 py-2 hover:bg-gray-700 text-left transition-colors">
-                      <span className={`w-3.5 h-3.5 rounded border flex-shrink-0 flex items-center justify-center text-[11px] ${filterLabelIds.includes(label.id) ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-500'}`}>
-                        {filterLabelIds.includes(label.id) && '✓'}
-                      </span>
-                      <ZaloLabelBadge label={label} size="xs" />
-                    </button>
-                  ))
-            )}
-          </div>
-          {activeCount > 0 && (
-            <button onClick={() => onChange({ filterLabelIds: [], filterLocalLabelIds: [] })}
-              className="w-full text-xs text-gray-400 hover:text-white px-3 py-2 border-t border-gray-700 text-left flex-shrink-0">
-              Xóa bộ lọc
-            </button>
-          )}
-        </div>
-      )}
-    </div>
+    <LabelMultiSelect controlSize="sm" wrapperClassName="w-44" deplaoLabels={deplaoLabels} zaloLabels={zaloLabels}
+      value={value} onChange={next => onChange({ filterLocalLabelIds: next.deplao, filterLabelIds: next.zalo })} />
   );
 }
 
-/** Multi-select dropdown for contact type filter */
+/** Contact type filter: several types at once. */
 function ContactTypeFilterDropdown({ filterContactTypes, onChange, supportsFriendState }: {
   filterContactTypes: ContactTypeFilter[];
   onChange: (types: ContactTypeFilter[]) => void;
   supportsFriendState: boolean;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-
-  const toggle = (type: ContactTypeFilter) => {
-    onChange(filterContactTypes.includes(type)
-      ? filterContactTypes.filter(t => t !== type)
-      : [...filterContactTypes, type]);
-  };
-
-  const allOptions: { key: ContactTypeFilter; label: string; icon: React.ReactNode }[] = [
-    { key: 'friend', label: 'Bạn bè', icon: <UserCheckIcon className="w-4 h-4" /> },
-    { key: 'non_friend', label: 'Chưa là bạn bè', icon: <GhostIcon className="w-4 h-4" /> },
-    { key: 'group', label: 'Nhóm', icon: <UsersIcon className="w-4 h-4" /> },
-    { key: 'has_phone', label: 'Có SĐT', icon: <PhoneIcon className="w-4 h-4" /> },
-    { key: 'has_notes', label: 'Có ghi chú', icon: <EditIcon className="w-4 h-4" /> },
+  const allOptions: MultiSelectItem<ContactTypeFilter>[] = [
+    { value: 'friend', label: tr('Bạn bè'), icon: <UserCheckIcon className="size-4" /> },
+    { value: 'non_friend', label: tr('Chưa là bạn bè'), icon: <GhostIcon className="size-4" /> },
+    { value: 'group', label: tr('Nhóm'), icon: <UsersIcon className="size-4" /> },
+    { value: 'has_phone', label: tr('Có SĐT'), icon: <PhoneIcon className="size-4" /> },
+    { value: 'has_notes', label: tr('Có ghi chú'), icon: <EditIcon className="size-4" /> },
   ];
-  const OPTIONS = supportsFriendState
+  const items = supportsFriendState
     ? allOptions
-    : allOptions.filter(option => option.key !== 'friend' && option.key !== 'non_friend');
-
-  const activeCount = filterContactTypes.length;
-  const label = activeCount === 0
-    ? 'Loại'
-    : activeCount === 1
-      ? OPTIONS.find(o => o.key === filterContactTypes[0])?.label ?? 'Loại'
-      : `${activeCount} loại`;
+    : allOptions.filter(option => option.value !== 'friend' && option.value !== 'non_friend');
 
   return (
-    <div ref={ref} className="relative flex-shrink-0">
-      <button onClick={() => setOpen(v => !v)}
-        className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border transition-colors ${
-          activeCount > 0 ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-600 text-gray-400 hover:border-gray-500'
-        }`}><FolderIcon className="w-4 h-4 inline" /> {label}
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="ml-0.5">
-          <polyline points="6 9 12 15 18 9"/>
-        </svg>
-      </button>
-      {open && (
-        <div className="absolute top-full left-0 mt-1 bg-gray-800 border border-gray-600 rounded-xl shadow-xl z-50 min-w-[180px] overflow-hidden">
-          {OPTIONS.map(opt => (
-            <button key={opt.key} onClick={() => toggle(opt.key)}
-              className="w-full flex items-center gap-2 px-3 py-2.5 hover:bg-gray-700 text-left transition-colors">
-              <span className={`w-3.5 h-3.5 rounded border flex-shrink-0 flex items-center justify-center text-[11px] ${filterContactTypes.includes(opt.key) ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-500'}`}>
-                {filterContactTypes.includes(opt.key) && '✓'}
-              </span>
-              <span className="text-xs">{opt.icon}</span>
-              <span className="text-xs text-gray-200">{opt.label}</span>
-            </button>
-          ))}
-          {activeCount > 0 && (
-            <button onClick={() => onChange([])}
-              className="w-full text-xs text-gray-400 hover:text-white px-3 py-2 border-t border-gray-700 text-left">
-              Xóa bộ lọc
-            </button>
-          )}
-        </div>
-      )}
-    </div>
+    <MultiSelect controlSize="sm" wrapperClassName="w-40" items={items} value={filterContactTypes}
+      onChange={onChange} placeholder={tr('Loại')}
+      summary={count => tr('Đã chọn {{count}} loại', { count })} />
   );
 }
 
-/** Styled sort dropdown matching other filter dropdowns */
+/** Gender filter. 'all' shows the placeholder, so the field name stays on the trigger until a choice is made. */
 function GenderFilterDropdown({ value, onChange }: {
   value: GenderFilter;
   onChange: (v: GenderFilter) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-
-  const OPTIONS: { key: GenderFilter; label: string; icon: React.ReactNode }[] = [
-    { key: 'all', label: 'Tất cả', icon: <UserIcon className="w-4 h-4" /> },
-    { key: 'male', label: 'Nam', icon: <UserIcon className="w-4 h-4" /> },
-    { key: 'female', label: 'Nữ', icon: <UserIcon className="w-4 h-4" /> },
-    { key: 'unknown', label: 'Không xác định', icon: <CloseIcon className="w-4 h-4" /> },
-  ];
-
-  const current = OPTIONS.find(o => o.key === value);
-  const isActive = value !== 'all';
-
   return (
-    <div ref={ref} className="relative flex-shrink-0">
-      <button onClick={() => setOpen(v => !v)}
-        className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border transition-colors ${
-          isActive ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-600 text-gray-400 hover:border-gray-500'
-        }`}>
-        {isActive ? `${current?.icon} ${current?.label}` : '⚧ Giới tính'}
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="ml-0.5">
-          <polyline points="6 9 12 15 18 9"/>
-        </svg>
-      </button>
-      {open && (
-        <div className="absolute top-full left-0 mt-1 bg-gray-800 border border-gray-600 rounded-xl shadow-xl z-50 min-w-[140px] overflow-hidden">
-          {OPTIONS.map(opt => (
-            <button key={opt.key} onClick={() => { onChange(opt.key); setOpen(false); }}
-              className={`w-full flex items-center gap-2 px-3 py-2.5 hover:bg-gray-700 text-left transition-colors ${
-                value === opt.key ? 'bg-gray-700/60' : ''
-              }`}>
-              <span className="text-xs">{opt.icon}</span>
-              <span className="text-xs text-gray-200">{opt.label}</span>
-              {value === opt.key && <span className="ml-auto text-blue-400 text-[11px]">✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <Select controlSize="sm" wrapperClassName="w-36" value={value === 'all' ? '' : value}
+      onChange={e => onChange((e.target.value || 'all') as GenderFilter)} placeholder={tr('⚧ Giới tính')}>
+      <option value="all">{tr('Tất cả')}</option>
+      <option value="male">{tr('Nam')}</option>
+      <option value="female">{tr('Nữ')}</option>
+      <option value="unknown">{tr('Không xác định')}</option>
+    </Select>
   );
 }
 
+/** Birthday filter, same placeholder rule as the gender filter. */
 function BirthdayFilterDropdown({ value, onChange }: {
   value: BirthdayFilter;
   onChange: (v: BirthdayFilter) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-
-  const OPTIONS: { key: BirthdayFilter; label: string; icon: React.ReactNode }[] = [
-    { key: 'all', label: 'Tất cả', icon: <CalendarIcon className="w-4 h-4" /> },
-    { key: 'today', label: 'Hôm nay', icon: <GiftIcon className="w-4 h-4" /> },
-    { key: 'this_week', label: 'Tuần này', icon: <CalendarIcon className="w-4 h-4" /> },
-    { key: 'this_month', label: 'Tháng này', icon: <StarIcon className="w-4 h-4" /> },
-    { key: 'has_birthday', label: 'Có ngày sinh', icon: <GiftIcon className="w-4 h-4" /> },
-    { key: 'no_birthday', label: 'Chưa có', icon: <CloseIcon className="w-4 h-4" /> },
-  ];
-
-  const current = OPTIONS.find(o => o.key === value);
-  const isActive = value !== 'all';
-
   return (
-    <div ref={ref} className="relative flex-shrink-0">
-      <button onClick={() => setOpen(v => !v)}
-        className={`flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border transition-colors ${
-          isActive ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-600 text-gray-400 hover:border-gray-500'
-        }`}>
-        {isActive ? `${current?.icon} ${current?.label}` : 'Sinh nhật'}
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="ml-0.5">
-          <polyline points="6 9 12 15 18 9"/>
-        </svg>
-      </button>
-      {open && (
-        <div className="absolute top-full left-0 mt-1 bg-gray-800 border border-gray-600 rounded-xl shadow-xl z-50 min-w-[180px] overflow-hidden">
-          {OPTIONS.map(opt => (
-            <button key={opt.key} onClick={() => { onChange(opt.key); setOpen(false); }}
-              className={`w-full flex items-center gap-2 px-3 py-2.5 hover:bg-gray-700 text-left transition-colors ${
-                value === opt.key ? 'bg-gray-700/60' : ''
-              }`}>
-              <span className="text-xs">{opt.icon}</span>
-              <span className="text-xs text-gray-200">{opt.label}</span>
-              {value === opt.key && <span className="ml-auto text-blue-400 text-[11px]">✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <Select controlSize="sm" wrapperClassName="w-40" value={value === 'all' ? '' : value}
+      onChange={e => onChange((e.target.value || 'all') as BirthdayFilter)} placeholder={tr('Sinh nhật')}>
+      <option value="all">{tr('Tất cả')}</option>
+      <option value="today">{tr('Hôm nay')}</option>
+      <option value="this_week">{tr('Tuần này')}</option>
+      <option value="this_month">{tr('Tháng này')}</option>
+      <option value="has_birthday">{tr('Có ngày sinh')}</option>
+      <option value="no_birthday">{tr('Chưa có')}</option>
+    </Select>
   );
 }
 
-/** Styled sort dropdown matching other filter dropdowns */
+/** Sort: one choice per column and direction. */
 function SortDropdown({ sortBy, sortDir, onChange }: {
   sortBy: string; sortDir: string;
   onChange: (sortBy: string, sortDir: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-
   const OPTIONS = [
-    { key: 'name:asc', label: 'Tên A → Z', icon: '' },
-    { key: 'name:desc', label: 'Tên Z → A', icon: '' },
-    { key: 'last_message:desc', label: 'Tin nhắn gần nhất', icon: <ClockIcon className="w-4 h-4" /> },
+    { key: 'name:asc', label: tr('Tên A → Z') },
+    { key: 'name:desc', label: tr('Tên Z → A') },
+    { key: 'last_message:desc', label: tr('Tin nhắn gần nhất') },
   ];
   const current = `${sortBy}:${sortDir}`;
-  const currentLabel = OPTIONS.find(o => o.key === current)?.label || 'Sắp xếp';
 
   return (
-    <div ref={ref} className="relative flex-shrink-0">
-      <button onClick={() => setOpen(v => !v)}
-        className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full border border-gray-600 text-gray-400 hover:border-gray-500 transition-colors">
-        {currentLabel}
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="ml-0.5">
-          <polyline points="6 9 12 15 18 9"/>
-        </svg>
-      </button>
-      {open && (
-        <div className="absolute top-full left-0 mt-1 bg-gray-800 border border-gray-600 rounded-xl shadow-xl z-50 min-w-[180px] overflow-hidden">
-          {OPTIONS.map(opt => {
-            const isActive = current === opt.key;
-            return (
-              <button key={opt.key} onClick={() => { const [sb, sd] = opt.key.split(':'); onChange(sb, sd); setOpen(false); }}
-                className="w-full flex items-center gap-2 px-3 py-2.5 hover:bg-gray-700 text-left transition-colors">
-                <span className={`w-3.5 h-3.5 rounded-full border flex-shrink-0 flex items-center justify-center text-[11px] ${isActive ? 'bg-blue-600 border-blue-600 text-white' : 'border-gray-500'}`}>
-                  {isActive && '●'}
-                </span>
-                <span className="text-xs">{opt.icon}</span>
-                <span className="text-xs text-gray-200">{opt.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+    <Select controlSize="sm" wrapperClassName="w-40" value={OPTIONS.some(o => o.key === current) ? current : ''}
+      onChange={e => { const [sb, sd] = e.target.value.split(':'); onChange(sb, sd); }}
+      placeholder={tr('Sắp xếp')}>
+      {OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.label}</option>)}
+    </Select>
   );
 }
 
-/** Actions dropdown - replaces the old Export CSV button */
+/** Actions menu: export and import, replaces the old Export CSV button. */
 function ActionsDropdown({ total, exportingCSV, onExportCSV, onImportPhones }: {
   total: number;
   exportingCSV: boolean;
   onExportCSV: () => void;
   onImportPhones?: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
-  }, []);
-
   return (
-    <div ref={ref} className="relative flex-shrink-0">
-      <button onClick={() => setOpen(v => !v)}
-        className="flex items-center gap-1.5 text-xs text-gray-300 hover:text-white bg-gray-700 hover:bg-gray-600 px-2.5 py-1.5 rounded-lg transition-colors border border-gray-600 hover:border-gray-500">
-        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+    <DropdownMenu align="end" trigger={
+      <Button variant="outline" size="sm" leftIcon={
+        <svg width="0.6875rem" height="0.6875rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
           <circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>
         </svg>
-        Thao tác
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-          <polyline points="6 9 12 15 18 9"/>
-        </svg>
-      </button>
-      {open && (
-        <div className="absolute top-full right-0 mt-1 bg-gray-800 border border-gray-600 rounded-xl shadow-xl z-50 min-w-[200px] overflow-hidden py-1">
-          {/* Export CSV */}
-          <button
-            onClick={() => { onExportCSV(); setOpen(false); }}
-            disabled={total === 0 || exportingCSV}
-            className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-700 transition-colors text-left disabled:opacity-40">
-            {exportingCSV ? (
-              <svg className="animate-spin flex-shrink-0" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-              </svg>
-            ) : (
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="flex-shrink-0">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                <polyline points="7 10 12 15 17 10"/>
-                <line x1="12" y1="15" x2="12" y2="3"/>
-              </svg>
-            )}
-            <span>{exportingCSV ? 'Đang xuất...' : `Xuất CSV (${total})`}</span>
-          </button>
-          {/* Import phones */}
-          {onImportPhones && (
-            <button
-              onClick={() => { onImportPhones(); setOpen(false); }}
-              className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-gray-200 hover:bg-gray-700 transition-colors text-left">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="flex-shrink-0 text-green-400">
-                <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/>
-                <line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>
-              </svg>
-              <span>Thêm liên hệ theo SĐT</span>
-            </button>
-          )}
-        </div>
+      }>
+        {tr('Thao tác')}
+      </Button>
+    }>
+      <DropdownMenuItem
+        disabled={total === 0 || exportingCSV}
+        onSelect={onExportCSV}
+        icon={exportingCSV ? (
+          <svg className="animate-spin" width="0.8125rem" height="0.8125rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+            <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+          </svg>
+        ) : (
+          <svg width="0.8125rem" height="0.8125rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+        )}>
+        {exportingCSV ? tr('Đang xuất...') : tr('Xuất CSV ({{total}})', { total })}
+      </DropdownMenuItem>
+      {onImportPhones && (
+        <DropdownMenuItem onSelect={onImportPhones} icon={
+          <svg width="0.8125rem" height="0.8125rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="text-green-400">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/>
+            <line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/>
+          </svg>
+        }>
+          {tr('Thêm liên hệ theo SĐT')}
+        </DropdownMenuItem>
       )}
-    </div>
+    </DropdownMenu>
   );
 }
 
@@ -548,13 +316,13 @@ export default function CRMContactList({
     const d = new Date(ts);
     const now = new Date();
     if (d.getFullYear() === now.getFullYear())
-      return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' });
-    return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: '2-digit' });
+      return d.toLocaleDateString(appLocale(), { day: '2-digit', month: '2-digit' });
+    return d.toLocaleDateString(appLocale(), { day: '2-digit', month: '2-digit', year: '2-digit' });
   };
 
   function escapeCSV(val: any): string {
     const s = String(val ?? '');
-    // Excel tự chuyển số dài (SĐT, UID) thành scientific notation → ép giữ dạng text
+    // Excel turns long numbers (phone numbers, UIDs) into scientific notation → force them to stay as text
     if (/^\d+$/.test(s) && s.length >= 5)
       return '="' + s + '"';
     if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r'))
@@ -570,20 +338,20 @@ export default function CRMContactList({
       const allContacts = onExportAll ? await onExportAll() : (contacts || []);
       if (!allContacts?.length) return;
 
-      const headers = ['Tên hiển thị', 'Biệt danh', 'Điện thoại', 'UID', 'Loại', 'Bạn bè', 'Giới tính', 'Sinh nhật', 'Tin nhắn cuối', 'Ghi chú'];
+      const headers = [tr('Tên hiển thị'), tr('Biệt danh'), tr('Điện thoại'), 'UID', tr('Loại'), tr('Bạn bè'), tr('Giới tính'), tr('Sinh nhật'), tr('Tin nhắn cuối'), tr('Ghi chú')];
       const rows = allContacts.map((c: any) => {
-        const typeLabel = c.contact_type === 'group' ? 'Nhóm' : c.is_friend === 1 ? 'Bạn bè' : 'Chưa là bạn bè';
-        const genderLabel = c.gender === 0 ? 'Nam' : c.gender === 1 ? 'Nữ' : '';
+        const typeLabel = c.contact_type === 'group' ? tr('Nhóm') : c.is_friend === 1 ? tr('Bạn bè') : tr('Chưa là bạn bè');
+        const genderLabel = c.gender === 0 ? 'Nam' : c.gender === 1 ? tr('Nữ') : '';
         return [
           escapeCSV(c.display_name || c.contact_id),
           escapeCSV(c.alias || ''),
           escapeCSV(c.phone || ''),
           escapeCSV(c.contact_id),
           escapeCSV(typeLabel),
-          escapeCSV(c.is_friend === 1 ? 'Có' : 'Không'),
+          escapeCSV(c.is_friend === 1 ? tr('Có') : tr('Không')),
           escapeCSV(genderLabel),
           escapeCSV(c.birthday || ''),
-          escapeCSV(c.last_message_time ? new Date(c.last_message_time).toLocaleString('vi-VN') : ''),
+          escapeCSV(c.last_message_time ? new Date(c.last_message_time).toLocaleString(appLocale()) : ''),
           escapeCSV(c.note_count || 0),
         ].join(',');
       });
@@ -624,9 +392,9 @@ export default function CRMContactList({
   }));
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full bg-card">
       {/* Toolbar */}
-      <div className="flex items-center gap-2 px-4 py-2.5 border-b border-gray-700 flex-shrink-0">
+      <div className="flex items-center gap-2 px-4 py-2.5 border-b border-border flex-shrink-0">
         {/* Label dropdown filter (Local + Zalo) */}
         <LabelFilterDropdown
           allLabels={allLabels}
@@ -662,18 +430,18 @@ export default function CRMContactList({
 
         {/* Search */}
         <div className="relative flex-1 max-w-xs">
-          <svg width="13" height="13" className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none"
+          <svg width="0.8125rem" height="0.8125rem" className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none"
                viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
           </svg>
-          <input value={searchText} onChange={e => onFilterChange({ searchText: e.target.value, page: 0 })}
-                 placeholder="Tên, SĐT, UID..."
-                 className="w-full bg-gray-800 border border-gray-600 rounded-lg pl-7 pr-3 py-1.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-blue-500 transition-colors" />
+          <Input controlSize="sm" value={searchText} onChange={e => onFilterChange({ searchText: e.target.value, page: 0 })}
+                 placeholder={tr('Tên, SĐT, UID...')}
+                 className="w-full pl-7 pr-3" />
         </div>
 
         <div className="flex-1"></div>
 
-        {/* Actions dropdown (Export CSV + Import SĐT) */}
+        {/* Actions dropdown (Export CSV + Import phone numbers) */}
         <ActionsDropdown
           total={total}
           exportingCSV={exportingCSV}
@@ -683,31 +451,31 @@ export default function CRMContactList({
       </div>
 
       {/* Table header */}
-      <div className="flex items-center px-4 py-2 border-b border-gray-700 bg-gray-800/50 text-xs text-gray-400 flex-shrink-0">
+      <div className="flex items-center px-4 py-2 border-b border-border bg-muted/60 text-xs text-muted-foreground flex-shrink-0">
         {/* Per-page select button */}
         <button onClick={allSelected ? onClearAll : onSelectAll}
-          className={`flex items-center gap-1 mr-3 px-2 py-0.5 rounded-md text-[11px] font-medium whitespace-nowrap flex-shrink-0 transition-colors border
+          className={`flex items-center gap-1 mr-3 px-2 py-0.5 rounded-md text-11 font-medium whitespace-nowrap flex-shrink-0 transition-colors border
             ${allSelected
-              ? 'bg-blue-600/20 border-blue-500/50 text-blue-300 hover:bg-blue-600/30'
-              : 'border-gray-600 text-gray-400 hover:border-gray-400 hover:text-gray-300'}`}>
+              ? 'bg-selected border-primary/40 text-primary hover:bg-primary/20'
+              : 'border-input text-muted-foreground hover:border-border-strong hover:text-foreground/80'} press`}>
           {allSelected ? (
             <>
-              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
-              Bỏ chọn ({contacts.length})
+              <svg width="0.5625rem" height="0.5625rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
+              {trx('Bỏ chọn ({{count}})', { count: contacts.length })}
             </>
           ) : (
             <>
-              <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
-              Trang này ({contacts.length})
+              <svg width="0.5625rem" height="0.5625rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+              {trx('Trang này ({{count}})', { count: contacts.length })}
             </>
           )}
         </button>
         <span className="w-8 flex-shrink-0" />
-        <span className="flex-1 ml-2">Tên</span>
-        <span className="w-16 flex-shrink-0 text-center">Giới tính</span>
-        <span className="w-24 flex-shrink-0 text-center">Sinh nhật</span>
-        <span className="w-28 flex-shrink-0 ">Điện thoại</span>
-        <span className="w-20 flex-shrink-0 text-right">Tin nhắn</span>
+        <span className="flex-1 ml-2">{tr('Tên')}</span>
+        <span className="w-16 flex-shrink-0 text-center">{tr('Giới tính')}</span>
+        <span className="w-24 flex-shrink-0 text-center">{tr('Sinh nhật')}</span>
+        <span className="w-28 flex-shrink-0 ">{tr('Điện thoại')}</span>
+        <span className="w-20 flex-shrink-0 text-right">{tr('Tin nhắn')}</span>
       </div>
 
 
@@ -716,11 +484,11 @@ export default function CRMContactList({
         {loading ? (
           <PageLoading variant="skeleton" skeletonVariant="table" />
         ) : contacts.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full text-gray-400">
-            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="mb-3 opacity-40">
+          <div className="flex flex-col items-center justify-center h-full text-muted-foreground">
+            <svg width="2.5rem" height="2.5rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="mb-3 opacity-40">
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
             </svg>
-            <p className="text-sm">Không có liên hệ nào</p>
+            <p className="text-sm">{tr('Không có liên hệ nào')}</p>
           </div>
         ) : (
           contacts.map(contact => {
@@ -731,14 +499,14 @@ export default function CRMContactList({
             return (
               <div key={contact.contact_id}
                 onClick={() => onActivateContact(contact.contact_id)}
-                className={`flex items-center px-4 py-2.5 border-b border-gray-700/50 cursor-pointer transition-colors group ${isActive ? 'bg-blue-600/15' : 'hover:bg-gray-700/40'}`}>
+                className={`flex items-center px-4 py-2.5 border-b border-border/50 cursor-pointer transition-colors group ${isActive ? 'bg-selected' : 'hover:bg-muted'}`}>
                 {/* Styled checkbox */}
                 <div
                   onClick={e => { e.stopPropagation(); onSelectContact(contact.contact_id); }}
                   className={`w-4 h-4 rounded flex items-center justify-center flex-shrink-0 border transition-colors mr-3 cursor-pointer
-                    ${isSelected ? 'bg-blue-500 border-blue-500' : 'border-gray-600 bg-gray-800 group-hover:border-gray-400'}`}>
+                    ${isSelected ? 'bg-blue-500 border-blue-500' : 'border-input bg-card group-hover:border-border-strong'}`}>
                   {isSelected && (
-                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3">
+                    <svg width="0.625rem" height="0.625rem" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="3">
                       <polyline points="20 6 9 17 4 12"/>
                     </svg>
                   )}
@@ -752,19 +520,24 @@ export default function CRMContactList({
                   }}>
                   {contact.contact_type === 'group' ? (
                     <GroupAvatar
+                      id={contact.contact_id}
                       avatarUrl={contact.avatar}
                       groupInfo={(groupInfoCache[activeAccountId] || {})[contact.contact_id]}
                       name={name}
                       size="xs"
                     />
-                  ) : contact.avatar
-                    ? <img src={contact.avatar} alt="" className="w-full h-full object-cover" />
-                    : <div className="w-full h-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white text-xs font-bold">
-                        {(name || 'U').charAt(0).toUpperCase()}
-                      </div>}
+                  ) : (
+                    <>
+                      <PeerInitials id={contact.contact_id} name={name} fallback="U" className="absolute inset-0 w-full h-full text-xs" />
+                      {contact.avatar && (
+                        <img key={contact.avatar} src={toLocalMediaUrl(contact.avatar)} alt="" className="relative w-full h-full object-cover"
+                          onError={(e) => { e.currentTarget.style.display = 'none'; reportBrokenAvatar(activeAccountId, contact.contact_id); }} />
+                      )}
+                    </>
+                  )}
                   {/* hover overlay */}
                   <div className="absolute inset-0 bg-black/50 rounded-full flex items-center justify-center opacity-0 group-hover/av:opacity-100 transition-opacity">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2">
+                    <svg width="0.75rem" height="0.75rem" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2">
                       <circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/>
                     </svg>
                   </div>
@@ -772,14 +545,14 @@ export default function CRMContactList({
                 {/* Name + Labels underneath */}
                 <div className="flex-1 ml-2 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-sm text-gray-200 truncate font-medium">{name}</span>
+                    <span className="text-sm text-foreground truncate font-medium">{name}</span>
                     {contact.contact_type === 'group'
-                      ? <span className="text-[9px] text-purple-400 flex-shrink-0 bg-purple-400/10 px-1 rounded">nhóm</span>
-                      : contact.is_friend === 1 && <span className="text-[9px] text-green-500 flex-shrink-0">●</span>}
-                    {contact.note_count > 0 && <span className="text-[12px] text-yellow-500 flex-shrink-0"><EditIcon className="w-4 h-4" /></span>}
+                      ? <span className="text-9 text-purple-400 flex-shrink-0 bg-purple-400/10 px-1 rounded">{tr('nhóm')}</span>
+                      : contact.is_friend === 1 && <span className="text-9 text-green-500 flex-shrink-0">●</span>}
+                    {contact.note_count > 0 && <span className="text-12 text-yellow-500 flex-shrink-0"><EditIcon className="w-4 h-4" /></span>}
                   </div>
                   {contact.alias && contact.alias !== contact.display_name &&
-                    <p className="text-[11px] text-gray-400 truncate">{contact.display_name}</p>}
+                    <p className="text-11 text-muted-foreground truncate">{contact.display_name}</p>}
                   {/* Labels (Local + Zalo) under name */}
                   {(() => {
                     const threadLIds = localLabelThreadMap?.[contact.contact_id] || [];
@@ -792,16 +565,16 @@ export default function CRMContactList({
                           if (!ll) return null;
                           return (
                             <span key={`ll-${lid}`}
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-medium max-w-[80px]"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-9 font-medium max-w-20"
                               style={{ backgroundColor: ll.color || '#3b82f6', color: ll.text_color || '#fff' }}>
-                              {ll.emoji && <span className="text-[8px]">{ll.emoji}</span>}
+                              {ll.emoji && <span className="text-8">{ll.emoji}</span>}
                               <span className="truncate">{ll.name}</span>
                             </span>
                           );
                         })}
                         {contactLabels.slice(0, 3).map(l => <ZaloLabelBadge key={l.id} label={l} size="xs" />)}
                         {(threadLIds.length + contactLabels.length) > 3 && (
-                          <span className="text-[10px] text-gray-400">+{threadLIds.length + contactLabels.length - 3}</span>
+                          <span className="text-10 text-muted-foreground">+{threadLIds.length + contactLabels.length - 3}</span>
                         )}
                       </div>
                     );
@@ -809,30 +582,30 @@ export default function CRMContactList({
                 </div>
                 {/* Gender column */}
                 <span className="w-16 flex-shrink-0 hidden lg:block text-center">
-                  {contact.gender === 0 && <span className="text-[11px] text-blue-400">♂ Nam</span>}
-                  {contact.gender === 1 && <span className="text-[11px] text-pink-400">♀ Nữ</span>}
+                  {contact.gender === 0 && <span className="text-11 text-blue-400">{tr('♂ Nam')}</span>}
+                  {contact.gender === 1 && <span className="text-11 text-pink-400">{tr('♀ Nữ')}</span>}
                 </span>
                 {/* Birthday column */}
-                <span className="w-24 flex-shrink-0 hidden lg:block text-center text-[11px] text-gray-400">
+                <span className="w-24 flex-shrink-0 hidden lg:block text-center text-11 text-muted-foreground">
                   {contact.birthday || ''}
                 </span>
                 {/* Phone */}
                 <span className="w-28 flex-shrink-0 hidden md:block">
-                  <PhoneDisplay phone={contact.phone} className="text-xs text-gray-400" />
+                  <PhoneDisplay phone={contact.phone} className="text-xs text-muted-foreground" />
                 </span>
                 {/* Message button + last message time */}
                 <div className="w-20 flex-shrink-0 flex items-center justify-end gap-1">
                   {onMessage && (
                     <button
                       onClick={e => { e.stopPropagation(); onMessage(contact); }}
-                      title="Nhắn tin"
-                      className="p-1 rounded-md text-gray-400 hover:text-blue-400 hover:bg-blue-500/10 transition-colors opacity-0 group-hover:opacity-100">
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      title={tr('Nhắn tin')}
+                      className="p-1 rounded-md text-muted-foreground hover:text-blue-400 hover:bg-blue-500/10 transition-colors opacity-0 group-hover:opacity-100 press-sm">
+                      <svg width="0.75rem" height="0.75rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                         <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
                       </svg>
                     </button>
                   )}
-                  <span className="text-[11px] text-gray-400">{fmt(contact.last_message_time)}</span>
+                  <span className="text-11 text-muted-foreground">{fmt(contact.last_message_time)}</span>
                 </div>
               </div>
             );

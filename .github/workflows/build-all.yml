@@ -31,8 +31,8 @@ on:
     tags:
       - 'v*'
 
-# ─── SECRETS cần cấu hình ────────────────────────────────────────────────────
-#   GH_TOKEN - GitHub Personal Access Token (repo scope)
+# ─── SECRETS ─────────────────────────────────────────────────────────────────
+#   Không cần: publish dùng GITHUB_TOKEN có sẵn (permissions: contents: write ở trên).
 
 jobs:
   # ═══════════════════════════════════════════════════════════════════════════
@@ -73,7 +73,7 @@ jobs:
   build-windows:
     needs: resolve-tag
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: 📥 Checkout code
@@ -87,8 +87,22 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      # Go bridges (Messenger + protocol v3 WhatsApp / Instagram) are built from source on every OS. The Go version
+      # comes from go.mod; the module cache is keyed on every bridge go.sum. meta/ is the pinned submodule checked
+      # out above (submodules: recursive) and the build script refuses any other revision.
+      - name: 🟢 Setup Go (go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/bridge-e2ee/go.mod
+          cache-dependency-path: |
+            src/bridge-e2ee/go.sum
+            src/bridge-e2ee/login/go.sum
+            src/bridge-*/go.sum
       - name: 📦 Install dependencies
         run: npm ci --legacy-peer-deps
+
+      - name: 🏗️ Build Go bridges (go test + vet + build)
+        run: npm run build:bridge-e2ee
 
       - name: 🏗️ Compile TypeScript (electron)
         run: npx tsc -p tsconfig.electron.prod.json
@@ -127,8 +141,16 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════════════
   build-mac-arm64:
     needs: resolve-tag
-    runs-on: macos-14
-    timeout-minutes: 30
+    # GitHub gỡ image macOS 14 ngày 02/11/2026 (job lỗi ngay: "The configuration 'macos-14-arm64-us-default' is not
+    # supported"). macos-15 cũng là Apple Silicon. Ghim số, không dùng macos-latest (đã là macOS 26) để bản build
+    # không tự đổi môi trường.
+    runs-on: macos-15
+    timeout-minutes: 45
+    # The macOS runner has about 7 GB of RAM, so Node caps its heap near 2 GB, while the 16 GB Windows / Ubuntu
+    # runners get 4 GB. tsc for the electron build needs a bit over 2 GB (run 49149396217 died with "JavaScript heap
+    # out of memory"), so give every Node process in this job the same 4 GB.
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
 
     steps:
       - name: 📥 Checkout code
@@ -142,8 +164,25 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      # Go bridges (Messenger + protocol v3 WhatsApp / Instagram) are built from source on every OS. The Go version
+      # comes from go.mod; the module cache is keyed on every bridge go.sum. meta/ is the pinned submodule checked
+      # out above (submodules: recursive) and the build script refuses any other revision.
+      - name: 🟢 Setup Go (go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/bridge-e2ee/go.mod
+          cache-dependency-path: |
+            src/bridge-e2ee/go.sum
+            src/bridge-e2ee/login/go.sum
+            src/bridge-*/go.sum
       - name: 📦 Install dependencies
         run: npm ci --legacy-peer-deps
+
+      - name: 🏗️ Build Go bridges (go test + vet + build)
+        run: npm run build:bridge-e2ee
+        env:
+          # One universal (arm64 + x64) binary per bridge: the app is packaged for both mac architectures
+          DEPLAO_BRIDGE_DARWIN_ARCHS: arm64,amd64
 
       - name: 🏗️ Compile TypeScript (electron)
         run: npx tsc -p tsconfig.electron.prod.json
@@ -157,8 +196,26 @@ jobs:
       - name: 🔧 Rebuild native modules for Electron
         run: npm run rebuild:native
 
+      # hdiutil trên runner macOS của GitHub lỗi chập chờn khi tạo DMG ("create failed - Device not configured",
+      # "Resource busy" — actions/runner-images#7522): macOS quét file / giữ ổ ảo đúng lúc tạo. Cùng image + cùng
+      # cấu hình vẫn lúc qua lúc lỗi, nên tắt XProtect trước khi đóng gói và thử lại tối đa 3 lần.
+      # Giữ MỘT lần build cho cả DMG arm64 + x64 (mac.target trong package.json): latest-mac.yml phải có đủ hai
+      # kiến trúc cho tự cập nhật — tách thành hai lần build thì lần sau ghi đè mất kiến trúc kia.
+      - name: 🛡️ Giảm lỗi hdiutil (tắt XProtect)
+        run: |
+          sudo pkill -9 XProtect >/dev/null 2>&1 || true
+          for i in $(seq 1 20); do pgrep XProtect >/dev/null || break; sleep 3; done
+
       - name: 📦 Build macOS app (arm64)
-        run: npx electron-builder --mac --arm64 --publish never
+        run: |
+          for attempt in 1 2 3; do
+            if npx electron-builder --mac --arm64 --publish never; then exit 0; fi
+            echo "::warning::Đóng gói macOS lỗi lần ${attempt}/3 (thường do hdiutil chập chờn trên runner), thử lại..."
+            for v in /Volumes/Deplao*; do [ -d "$v" ] && hdiutil detach "$v" -force || true; done
+            sudo pkill -9 XProtect >/dev/null 2>&1 || true
+            sleep 20
+          done
+          exit 1
 
       - name: 🚀 Publish macOS → GitHub Releases
         if: needs.resolve-tag.outputs.should_publish == 'true'
@@ -182,8 +239,10 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════════════
   build-ubuntu:
     needs: resolve-tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # ubuntu-latest chuyển dần sang Ubuntu 26 từ 19/10/2026: module native (better-sqlite3) build trên glibc mới có thể
+    # không chạy được trên Ubuntu / Debian cũ hơn. Ghim 24.04 như các bản trước (26.10.4 build trên 24.04).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
 
     steps:
       - name: 📥 Checkout code
@@ -197,11 +256,17 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: 🟢 Setup Go 1.x
+      # Go bridges (Messenger + protocol v3 WhatsApp / Instagram) are built from source on every OS. The Go version
+      # comes from go.mod; the module cache is keyed on every bridge go.sum. meta/ is the pinned submodule checked
+      # out above (submodules: recursive) and the build script refuses any other revision.
+      - name: 🟢 Setup Go (go.mod)
         uses: actions/setup-go@v5
         with:
-          go-version: 'stable'
-          cache: false
+          go-version-file: src/bridge-e2ee/go.mod
+          cache-dependency-path: |
+            src/bridge-e2ee/go.sum
+            src/bridge-e2ee/login/go.sum
+            src/bridge-*/go.sum
 
       - name: 📦 Install system dependencies
         run: |
@@ -214,7 +279,7 @@ jobs:
       - name: 📦 Install npm dependencies
         run: npm ci --legacy-peer-deps
 
-      - name: 🏗️ Build E2EE bridge (Go)
+      - name: 🏗️ Build Go bridges (go test + vet + build)
         run: npm run build:bridge-e2ee
 
       - name: 🏗️ Compile TypeScript (electron)
@@ -250,3 +315,15 @@ jobs:
           make_latest: false
           fail_on_unmatched_files: false
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Gắn link commit đã build / so sánh với bản trước vào ghi chú Release
+  # (release-links.yml) — chạy cả khi một nền tảng lỗi, miễn Release đã có
+  # ═══════════════════════════════════════════════════════════════════════════
+  release-links:
+    needs: [resolve-tag, build-windows, build-mac-arm64, build-ubuntu]
+    if: always() && needs.resolve-tag.outputs.should_publish == 'true'
+    uses: ./.github/workflows/release-links.yml
+    with:
+      tag: ${{ needs.resolve-tag.outputs.tag }}
+    permissions:
+      contents: write

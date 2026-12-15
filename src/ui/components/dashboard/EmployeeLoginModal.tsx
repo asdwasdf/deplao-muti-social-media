@@ -1,8 +1,21 @@
 import React, { useState } from 'react';
 import ipc from '@/lib/ipc';
-import { useAppStore } from '@/store/appStore';
-import { useWorkspaceStore } from '@/store/workspaceStore';
-import { Spinner } from '@/components/common/PageLoading';import { UserIcon } from '@/components/common/icons';
+import { useAppStore } from '@/store/app/appStore';
+import { useWorkspaceStore } from '@/store/app/workspaceStore';
+import { UserIcon } from '@/components/common/icons';
+import { tr } from '../../../shared/i18n';
+import { trx } from '@/lib/i18n/trx';
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogClose,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  FormField,
+  Input,
+} from '@/components/ui';
 
 
 /** Build normalized Boss URL - handles both IP:Port and full tunnel URL */
@@ -31,7 +44,7 @@ export default function EmployeeLoginModal({ onClose }: Props) {
 
   const handleLogin = async () => {
     if (!ip.trim() || !username.trim() || !password.trim()) {
-      setError('Vui lòng nhập đầy đủ thông tin');
+      setError(tr('Vui lòng nhập đầy đủ thông tin'));
       return;
     }
     setLoading(true);
@@ -43,7 +56,7 @@ export default function EmployeeLoginModal({ onClose }: Props) {
       setStep('logging-in');
       const loginRes = await ipc.workspace?.loginRemote(bossUrl, username.trim(), password);
       if (!loginRes?.success) {
-        setError(loginRes?.error || 'Đăng nhập thất bại. Kiểm tra lại thông tin.');
+        setError(loginRes?.error || tr('Đăng nhập thất bại. Kiểm tra lại thông tin.'));
         setLoading(false);
         setStep('idle');
         return;
@@ -65,7 +78,7 @@ export default function EmployeeLoginModal({ onClose }: Props) {
       });
 
       if (!res?.success) {
-        setError(res?.error || 'Tạo workspace thất bại');
+        setError(res?.error || tr('Tạo workspace thất bại'));
         setLoading(false);
         setStep('idle');
         return;
@@ -88,113 +101,105 @@ export default function EmployeeLoginModal({ onClose }: Props) {
         useWorkspaceStore.getState().setWorkspaces(listRes.workspaces);
       }
 
-      showNotification(`Đã đăng nhập workspace "${wsName}"`, 'success');
+      showNotification(tr('Đã đăng nhập workspace "{{wsName}}"', { wsName }), 'success');
       onClose();
     } catch (err: any) {
-      setError(err?.message || 'Lỗi không xác định');
+      setError(err?.message || tr('Lỗi không xác định'));
     }
     setLoading(false);
     setStep('idle');
   };
 
-  const stepLabel = step === 'logging-in' ? 'Đang đăng nhập...'
-    : step === 'connecting' ? 'Đang kết nối...'
-    : step === 'switching' ? 'Đang chuyển workspace...'
-    : 'Đăng nhập';
+  const stepLabel = step === 'logging-in' ? tr('Đang đăng nhập...')
+    : step === 'connecting' ? tr('Đang kết nối...')
+    : step === 'switching' ? tr('Đang chuyển workspace...')
+    : tr('Đăng nhập');
+
+  const dirty = !!(name || ip || username || password);
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50" onClick={onClose}>
-      <div className="bg-gray-800 rounded-2xl w-full max-w-md shadow-2xl border border-gray-700" onClick={e => e.stopPropagation()}>
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-700">
-          <h2 className="text-white font-semibold"><UserIcon className="w-4 h-4 inline" /> Đăng nhập nhân viên</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-white">
-            <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-              <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/>
-            </svg>
-          </button>
-        </div>
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }} size="md" dirty={dirty}>
+      <DialogHeader>
+        <DialogTitle>{trx('<0/> Đăng nhập nhân viên', { 0: <UserIcon className="size-4 inline" /> })}</DialogTitle>
+        <DialogClose />
+      </DialogHeader>
 
-        {/* Body */}
-        <div className="px-6 py-5 space-y-4">
-          <p className="text-gray-400 text-sm">
-            Nhập thông tin kết nối tới máy Boss để đăng nhập dưới vai trò nhân viên.
-          </p>
+      <DialogBody className="space-y-4">
+        <p className="text-muted-foreground text-sm">
+          {tr('Nhập thông tin kết nối tới máy Boss để đăng nhập dưới vai trò nhân viên.')}
+        </p>
 
-          <div>
-            <label className="text-xs text-gray-400 font-medium mb-1 block">Tên workspace (tùy chọn)</label>
-            <input
-              value={name}
-              onChange={e => setName(e.target.value)}
-              placeholder="VD: NV Công ty ABC"
-              className="w-full text-sm bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
+        <FormField label={tr('Tên workspace (tùy chọn)')} htmlFor="employee-workspace-name">
+          <Input
+            id="employee-workspace-name"
+            value={name}
+            onChange={e => setName(e.target.value)}
+            placeholder={tr('VD: NV Công ty ABC')}
+          />
+        </FormField>
 
-          <div className="flex gap-2">
-            <div className="flex-1">
-              <label className="text-xs text-gray-400 font-medium mb-1 block">Địa chỉ BOSS</label>
-              <input
+        <div className="flex gap-2">
+          <div className="min-w-0 flex-1">
+            <FormField label={tr('Địa chỉ BOSS')} htmlFor="employee-boss-address">
+              <Input
+                id="employee-boss-address"
                 value={ip}
                 onChange={e => setIp(e.target.value)}
-                placeholder="192.168.1.100 hoặc https://xxxx.loca.lt"
-                className="w-full text-sm bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500"
+                placeholder={tr('192.168.1.100 hoặc https://xxxx.loca.lt')}
               />
-            </div>
-            {!ip.startsWith('http') && (
-            <div className="w-20">
-              <label className="text-xs text-gray-400 font-medium mb-1 block">Port</label>
-              <input
+            </FormField>
+          </div>
+          {!ip.startsWith('http') && (
+          <div className="w-20 flex-shrink-0">
+            <FormField label={tr('Port')} htmlFor="employee-boss-port">
+              <Input
+                id="employee-boss-port"
                 value={port}
                 onChange={e => setPort(e.target.value)}
                 placeholder="9900"
-                className="w-full text-sm bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500"
               />
-            </div>
-            )}
+            </FormField>
           </div>
-
-          <div>
-            <label className="text-xs text-gray-400 font-medium mb-1 block">Tên đăng nhập</label>
-            <input
-              value={username}
-              onChange={e => setUsername(e.target.value)}
-              placeholder="username"
-              className="w-full text-sm bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs text-gray-400 font-medium mb-1 block">Mật khẩu</label>
-            <input
-              value={password}
-              onChange={e => setPassword(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter') handleLogin(); }}
-              placeholder="••••••••"
-              type="password"
-              className="w-full text-sm bg-gray-700 border border-gray-600 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-500 focus:outline-none focus:border-blue-500"
-            />
-          </div>
-
-          {error && (
-            <div className="bg-red-900/30 border border-red-700 rounded-lg p-2.5 text-red-400 text-xs">
-              {error}
-            </div>
           )}
-
-          <button
-            onClick={handleLogin}
-            disabled={loading || !ip.trim() || !username.trim() || !password.trim()}
-            className="w-full text-sm font-medium text-white bg-blue-600 hover:bg-blue-500 px-4 py-2.5 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-          >
-            {loading && (
-              <Spinner size={4} />
-            )}
-            {stepLabel}
-          </button>
         </div>
-      </div>
-    </div>
+
+        <FormField label={tr('Tên đăng nhập')} htmlFor="employee-username">
+          <Input
+            id="employee-username"
+            value={username}
+            onChange={e => setUsername(e.target.value)}
+            placeholder={tr('username')}
+            spellCheck={false}
+          />
+        </FormField>
+
+        <FormField label={tr('Mật khẩu')} htmlFor="employee-password">
+          <Input
+            id="employee-password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') handleLogin(); }}
+            placeholder="••••••••"
+            type="password"
+          />
+        </FormField>
+
+        {error && (
+          <div className="bg-red-900/30 border border-red-700 rounded-lg p-2.5 text-red-400 text-xs">
+            {error}
+          </div>
+        )}
+      </DialogBody>
+
+      <DialogFooter>
+        <Button
+          onClick={handleLogin}
+          loading={loading}
+          className="w-full"
+        >
+          {stepLabel}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
-

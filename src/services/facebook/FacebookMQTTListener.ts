@@ -1,13 +1,14 @@
 /**
  * FacebookMQTTListener.ts
- * Port từ Python _messaging/_listening.py
- * Lắng nghe tin nhắn realtime qua MQTT over WebSocket
+ * Ported from the Python _messaging/_listening.py
+ * Listens for realtime messages over MQTT over WebSocket
  */
 
 import mqtt, { MqttClient } from 'mqtt';
 import { EventEmitter } from 'events';
 import WebSocket from 'ws';
 import { FBSessionData, FBMQTTMessage, FBConnectionStatus } from './FacebookTypes';
+import { isFbUnavailableTemplate, templateFromStoryAttachment, type FbTemplate } from '../../shared/facebook/facebookTemplate';
 import {
   generateSessionId, generateClientId
 } from './FacebookUtils';
@@ -43,6 +44,13 @@ export interface FBDeliveryReceipt {
   timestampMs: number;
 }
 
+/** The other person has read the conversation up to this time (ReadReceipt delta). */
+export interface FBReadReceipt {
+  threadId: string;
+  actorFbId: string;
+  watermarkTimestampMs: number;
+}
+
 export interface FBPresenceEntry {
   userId: string;
   status: 'active' | 'inactive' | 'offline';
@@ -58,15 +66,30 @@ export interface FBListenerEvents {
   threadEvent: (data: FBThreadEvent) => void;
   participantEvent: (data: FBGroupParticipantEvent) => void;
   deliveryReceipt: (data: FBDeliveryReceipt) => void;
+  readReceipt: (data: FBReadReceipt) => void;
   presence: (data: FBPresenceData) => void;
   typing: (data: { threadId: string; userId: string; state: number }) => void;
   reaction: (data: { messageId: string; reaction: string; actorFbId: string; threadId: string }) => void;
   connectionStatus: (status: FBConnectionStatus) => void;
   error: (err: Error) => void;
-  /** Emitted when MQTT seqId is updated - FacebookService dùng để cache fallback */
+  /** Emitted when the MQTT seqId is updated - FacebookService uses it as the cache fallback */
   seqId: (seqId: string) => void;
-  /** Emitted on ERROR_QUEUE_OVERFLOW - FacebookService dùng để ngăn tạo listener mới */
+  /** Emitted on ERROR_QUEUE_OVERFLOW. FacebookService may stop the listener from the handler (the queue keeps overflowing). */
   overflow: (seqId: string) => void;
+  /** The sync queue was created: messages come through MQTT (FacebookService ends its overflow count). */
+  queueReady: () => void;
+}
+
+/** @mention ranges of an MQTT message (`data.prng`: JSON list of { i: user id, o: offset, l: length }). */
+export function parseMqttMentions(raw: unknown): Array<{ userId: string; offset: number; length: number }> {
+  let list: unknown = raw;
+  if (typeof raw === 'string') {
+    try { list = JSON.parse(raw); } catch { return []; }
+  }
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((m: any) => ({ userId: String(m?.i ?? m?.id ?? ''), offset: Number(m?.o ?? m?.offset), length: Number(m?.l ?? m?.length) }))
+    .filter(m => /^\d+$/.test(m.userId) && Number.isInteger(m.offset) && Number.isInteger(m.length) && m.offset >= 0 && m.length > 0);
 }
 
 export class FacebookMQTTListener extends EventEmitter {
@@ -76,37 +99,41 @@ export class FacebookMQTTListener extends EventEmitter {
   private syncToken: string | null = null;
   private lastSeqId: string = '0';
   private retryCount: number = 0;
-  /** Số lần reconnect tối đa trước khi đánh dấu chết (giống Zalo MAX_RECONNECT_ATTEMPTS=5, FB dùng 8) */
+  /** Max reconnect attempts before marking dead (like Zalo MAX_RECONNECT_ATTEMPTS=5; FB uses 8) */
   private readonly MAX_RECONNECT_ATTEMPTS: number = 8;
-  /** Phase 2 threshold: sau N attempts, chuyển sang steady retry 60s thay vì tăng dần */
+  /** Phase 2 threshold: after N attempts, switch to a steady 60 s retry instead of increasing the delay */
   private readonly PHASE2_THRESHOLD: number = 10;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private isConnecting: boolean = false;
-  /** Timer bảo vệ: nếu connect() treo quá lâu, reset isConnecting để lần sau retry được */
+  /** Guard timer: if connect() hangs for too long, reset isConnecting so the next retry can run */
   private connectTimeout: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect: boolean = true;
   private reconnectDelay: number = 3000;
   private overflowRetryCount: number = 0;
   private httpsAgent: any = undefined;
-  /** Timer định kỳ check cookie health khi đang ở phase 2 (retry chậm) */
+  /** Periodic timer checking cookie health while in phase 2 (slow retry) */
   private healthCheckTimer: ReturnType<typeof setInterval> | null = null;
-  /** Đếm số lần lỗi queue liên tiếp - dùng trong ERROR_QUEUE_NOT_FOUND */
+  /** Counts consecutive queue errors - used by ERROR_QUEUE_NOT_FOUND */
   private queueErrorCount: number = 0;
-  /** Guard flag: ngăn scheduleReconnect bị gọi 2 lần từ offline+close cascade (BUG #1 fix) */
+  /** Guard flag: stops scheduleReconnect from being called twice by the offline + close cascade (BUG #1 fix) */
   private _reconnectPending: boolean = false;
-  /** Thời điểm nhận pong cuối cùng từ MQTT server (dùng để detect silent disconnect) */
+  /** Time of the last pong received from the MQTT server (used to detect a silent disconnect) */
   private lastPongTime: number = 0;
-  /** Timer gửi ping định kỳ để kiểm tra kết nối còn sống (BUG #2 fix) */
+  /** Periodic ping timer to check the connection is still alive (BUG #2 fix) */
   private pingTimer: ReturnType<typeof setInterval> | null = null;
-  /** Phase 3 threshold: sau N lần retry phase 2, chuyển sang retry mỗi 5 phút (BUG #4 fix) */
+  /** Phase 3 threshold: after N phase 2 retries, switch to a retry every 5 minutes (BUG #4 fix) */
   private readonly PHASE3_THRESHOLD: number = 30;
-  /** Tổng số lần retry từ khi listener được tạo (không reset khi success - để track aging) */
+  /** Total retries since the listener was created (not reset on success - to track aging) */
   private totalRetryCount: number = 0;
   /**
-   * Callback để FacebookService kiểm tra cookie health trong lúc retry kéo dài.
-   * Nếu cookie thực sự hết hạn → listener emit 'cookie_expired' và dừng retry.
+   * Callback that FacebookService uses to check cookie health during a long retry run.
+   * If the cookie has really expired → the listener emits 'cookie_expired' and stops retrying.
    */
   private _healthCheckFn: (() => Promise<boolean>) | null = null;
+  /** When the running connect attempt started (reconnectNow drops one that is older: it started before the sleep). */
+  private connectStartedAt: number = 0;
+  /** A connect attempt running longer than this is treated as hung (a healthy handshake takes a few seconds). */
+  private readonly STALE_CONNECT_MS: number = 15_000;
 
   constructor(dataFB: FBSessionData, accountId: string, initialSeqId: string = '0', httpsAgent?: any) {
     super();
@@ -117,14 +144,14 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   /**
-   * Cập nhật session data (sau khi refresh cookie)
+   * Updates the session data (after the cookie is refreshed)
    */
   public updateSession(dataFB: FBSessionData): void {
     this.dataFB = dataFB;
   }
 
   /**
-   * Kết nối MQTT WebSocket
+   * Connects the MQTT WebSocket
    */
   public connect(): void {
     if (this.isConnecting || (this.client && this.client.connected)) {
@@ -132,17 +159,16 @@ export class FacebookMQTTListener extends EventEmitter {
       return;
     }
 
-    // Cleanup previous client if any
-    if (this.client) {
-      try { this.client.end(true); } catch {}
-      this.client = null;
-    }
+    // Cleanup previous client if any. Its handlers go too: a late 'close' from it used to clear this attempt's connect
+    // timeout and schedule a second reconnect, and its ping timer could end the new client mid-handshake.
+    this.dropClient();
 
     this.isConnecting = true;
+    this.connectStartedAt = Date.now();
     this.shouldReconnect = true;
     this._reconnectPending = false; // Reset guard (BUG #1 fix)
 
-    // ── Timeout guard: nếu connect treo quá 45s, reset isConnecting ──
+    // ── Timeout guard: if connect hangs for more than 45 s, reset isConnecting ──
     this.clearConnectTimeout();
     this.connectTimeout = setTimeout(() => {
       if (this.isConnecting) {
@@ -159,7 +185,7 @@ export class FacebookMQTTListener extends EventEmitter {
     const sessionId = generateSessionId();
     const clientId = generateClientId();
 
-    // Facebook MQTT username payload - giống paho-mqtt Python
+    // Facebook MQTT username payload - same as paho-mqtt in Python
     const userPayload = {
       u: this.dataFB.FacebookID,
       s: sessionId,
@@ -199,11 +225,11 @@ export class FacebookMQTTListener extends EventEmitter {
         clean: true,
         keepalive: 10,
         connectTimeout: 20000,
-        reconnectPeriod: 0,          // Tự quản lý reconnect
+        reconnectPeriod: 0,          // Manages reconnect itself
 
         // ─── Auth ──────────────────────────────────────────────────────
         username: JSON.stringify(userPayload),
-        // Không set password - Facebook không cần
+        // No password set - Facebook does not need one
 
         // ─── Custom WebSocket creation ─────────────────────────────────
         // Facebook's MQTT WS endpoint does NOT return Sec-WebSocket-Protocol.
@@ -214,7 +240,7 @@ export class FacebookMQTTListener extends EventEmitter {
             headers: wsHeaders,
             rejectUnauthorized: true,
           };
-          // Hỗ trợ proxy cho MQTT WebSocket connection
+          // Proxy support for the MQTT WebSocket connection
           if (this.httpsAgent) {
             wsOptions.agent = this.httpsAgent;
           }
@@ -239,9 +265,9 @@ export class FacebookMQTTListener extends EventEmitter {
       this.clearConnectTimeout();
       this.retryCount = 0;
       this.reconnectDelay = 3000;
-      // KHÔNG reset overflowRetryCount ở đây - nó chỉ reset khi queue tạo thành công
-      // (trong handleMQTTMessage khi nhận syncToken + firstDeltaSeqId).
-      // Reset ở đây khiến overflow loop vô hạn vì counter luôn về 0 trước khi publishQueue.
+      // Do NOT reset overflowRetryCount here - it is only reset when the queue is created successfully
+      // (inside handleMQTTMessage when syncToken + firstDeltaSeqId are received).
+      // Resetting here causes an endless overflow loop, because the counter is always back at 0 before publishQueue.
       this.lastPongTime = Date.now(); // Reset pong timer on connect (BUG #2 fix)
       this.emit('connectionStatus', 'connected' as FBConnectionStatus);
 
@@ -298,7 +324,7 @@ export class FacebookMQTTListener extends EventEmitter {
       this.emit('error', err);
       // BUG #7 fix: emit disconnected status so UI updates immediately
       this.emit('connectionStatus', 'disconnected' as FBConnectionStatus);
-      // Error có thể xảy ra mà không kèm close event → schedule reconnect để an toàn
+      // An error can happen without a close event → schedule a reconnect to be safe
       this.scheduleReconnect();
     });
 
@@ -307,7 +333,7 @@ export class FacebookMQTTListener extends EventEmitter {
       this.isConnecting = false;
       this.clearConnectTimeout();
       this.stopPingPong(); // Clean up ping timer (BUG #2 fix)
-      // Server chủ động gửi DISCONNECT → cần reconnect
+      // The server sends DISCONNECT itself → a reconnect is needed
       this.emit('connectionStatus', 'disconnected' as FBConnectionStatus);
       this.scheduleReconnect();
     });
@@ -363,9 +389,9 @@ export class FacebookMQTTListener extends EventEmitter {
     let topic: string;
     if (!this.syncToken) {
       topic = '/messenger_sync_create_queue';
-      // Tránh ERROR_QUEUE_OVERFLOW: nếu đã có overflow trước đó, không gửi
-      // initial_titan_sequence_id để Facebook tự chọn starting point phù hợp.
-      // Nếu seqId=0 hoặc seq quá thấp, Facebook cố đồng bộ toàn bộ messages → overflow.
+      // Avoid ERROR_QUEUE_OVERFLOW: if there was already an overflow before, do not send
+      // initial_titan_sequence_id so Facebook picks a suitable starting point itself.
+      // If seqId=0 or the seq is too low, Facebook tries to sync all messages → overflow.
       if (this.overflowRetryCount === 0 && this.lastSeqId !== '0') {
         queue.initial_titan_sequence_id = this.lastSeqId;
       } else {
@@ -392,8 +418,10 @@ export class FacebookMQTTListener extends EventEmitter {
       this.syncToken = j.syncToken;
       this.lastSeqId = String(j.firstDeltaSeqId);
       this.overflowRetryCount = 0; // Queue created successfully
+      this.queueErrorCount = 0;
       Logger.log(`[FBMqtt:${this.accountId}] Got syncToken, seqId=${this.lastSeqId} - listening for deltas`);
       this.emit('seqId', this.lastSeqId); // Cache fallback in FacebookService
+      this.emit('queueReady');
       return;
     }
 
@@ -412,19 +440,20 @@ export class FacebookMQTTListener extends EventEmitter {
         // Queue overflow = server-side queue is full. Must disconnect, fetch latest seqId
         // via GraphQL, then reconnect with that seqId so Facebook only syncs recent messages.
         Logger.warn(`[FBMqtt:${this.accountId}] ERROR_QUEUE_OVERFLOW - fetching latest seqId then reconnect`);
-        this.emit('overflow', this.lastSeqId); // Notify FacebookService để ngăn create listener mới
         this.syncToken = null;
-        // Force-close current connection but allow reconnect
-        this.shouldReconnect = true;
-        if (this.client) {
-          try { this.client.removeAllListeners(); this.client.end(true); } catch {}
-          this.client = null;
-        }
-        this.isConnecting = false;
+        // Close this socket, reconnecting stays on (its ping timer goes too: it would end the next client mid-handshake)
+        this.dropClient();
         this.overflowRetryCount = (this.overflowRetryCount || 0) + 1;
+        // FacebookService stops the listener here when the queue keeps overflowing and the bridge carries the messages.
+        // Reconnecting used to be switched back on right after this event, so that stop never held.
+        this.emit('overflow', this.lastSeqId);
+        if (!this.shouldReconnect) {
+          Logger.log(`[FBMqtt:${this.accountId}] Stopped after ERROR_QUEUE_OVERFLOW - not reconnecting`);
+          return;
+        }
         if (this.overflowRetryCount > 3) {
           Logger.error(`[FBMqtt:${this.accountId}] ERROR_QUEUE_OVERFLOW persists after ${this.overflowRetryCount} full reconnects - giving up permanently. Bridge will handle MQTT traffic.`);
-          this.shouldReconnect = false; // Dừng hẳn, không reconnect nữa
+          this.shouldReconnect = false; // Stop completely, no more reconnects
           this._reconnectPending = false;
           this.overflowRetryCount = 0;
           this.emit('connectionStatus', 'error' as FBConnectionStatus);
@@ -438,7 +467,7 @@ export class FacebookMQTTListener extends EventEmitter {
           if (!this.shouldReconnect) return;
           try {
             const { getLastSeqId } = await import('./FacebookThreadManager');
-            const freshSeqId = await getLastSeqId(this.dataFB);
+            const freshSeqId = await getLastSeqId(this.dataFB, this.httpsAgent);
             Logger.log(`[FBMqtt:${this.accountId}] Fetched freshSeqId=${freshSeqId} for overflow recovery`);
             this.lastSeqId = freshSeqId || '0';
           } catch (e: any) {
@@ -461,8 +490,16 @@ export class FacebookMQTTListener extends EventEmitter {
         } else {
           Logger.warn(`[FBMqtt:${this.accountId}] Too many queue errors, full reconnect...`);
           this.queueErrorCount = 0;
-          this.disconnect();
+          // Drop only this socket: disconnect() also turns reconnecting off, so scheduleReconnect below did nothing and
+          // the account stayed offline until the user pressed Reconnect.
+          if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+          }
+          this.dropClient();
+          this._reconnectPending = false;
           this.retryCount = 0;
+          this.emit('connectionStatus', 'disconnected' as FBConnectionStatus);
           this.scheduleReconnect(true);
         }
       }
@@ -478,6 +515,21 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   private processDelta(delta: any): void {
+    // ─── 0. Read receipt: the other person has read up to this time (watermark) ────────
+    if (delta.class === 'ReadReceipt' && delta.actorFbId) {
+      const threadKey = delta.threadKey || {};
+      const threadId = threadKey.otherUserFbId || threadKey.threadFbId || '0';
+      const watermark = Number(delta.watermarkTimestampMs || delta.actionTimestampMs) || 0;
+      if (threadId && threadId !== '0' && watermark) {
+        this.emit('readReceipt', {
+          threadId: String(threadId),
+          actorFbId: String(delta.actorFbId),
+          watermarkTimestampMs: watermark,
+        });
+      }
+      return;
+    }
+
     // ─── 1. Delivery receipt (no messageMetadata) ────────────────────────────
     if (delta.deliveredReceiptMessageId) {
       const threadKey = delta.threadKey || {};
@@ -584,16 +636,28 @@ export class FacebookMQTTListener extends EventEmitter {
       return;
     }
 
-    // 4eii. Admin activity messages (pin, poll, group info changes from adminText) - skip
-    // Facebook sends admin-generate text like "Tiến đã ghim một tin nhắn." inside
-    // messageMetadata.adminText. These are NOT real user messages - just localized
-    // informational text that the bridge handles internally.
+    // 4eii. Admin activity messages (pin, poll, nickname, theme, call log…): Facebook's own localized text in
+    // messageMetadata.adminText. Reported as 'adminText' so the service saves a centered system line (or a call card);
+    // the bridge reports the same message id, the second copy is a duplicate.
     if (delta.messageMetadata?.adminText) {
-      Logger.log(`[FBMqtt:${this.accountId}] Admin message: "${(delta.messageMetadata.adminText as string).slice(0, 100)}" - skipping (admin activity, not a user message)`);
+      const adminText = String(delta.messageMetadata.adminText);
+      Logger.log(`[FBMqtt:${this.accountId}] Admin message type=${delta.type || '-'}: "${adminText.slice(0, 100)}"`);
+      if (meta.messageId) {
+        this.emit('adminText', {
+          messageId: meta.messageId,
+          threadId: String(replyToID),
+          actorFbId: meta.actorFbId || '',
+          text: adminText,
+          adminType: String(delta.type || ''),
+          untypedData: delta.untypedData || {},
+          timestamp: meta.timestamp || String(Date.now()),
+          threadKind: threadKey.otherUserFbId ? 'user' : threadKey.threadFbId ? 'group' : undefined,
+        });
+      }
       return;
     }
 
-    // 4f. Unsend/Recall - delta với message_type='unsent', không body, không attachments
+    // 4f. Unsend/Recall - delta with message_type='unsent', no body, no attachments
     const isUnsentDelta = !delta.body && !delta.attachments?.length && (
       delta.message_type === 'unsent' ||
       delta.is_unsent === true ||
@@ -613,7 +677,7 @@ export class FacebookMQTTListener extends EventEmitter {
     // Track attachment index for synthetic ID generation when no real fbid/ID exists
     let _attIndex = 0;
     const parseAttachment = (att: any) => {
-      // Sticker id nằm trong mercury.sticker_attachment.id, không phải outer att.id
+      // The sticker id is in mercury.sticker_attachment.id, not in the outer att.id
       const stickerId = att?.mercury?.sticker_attachment?.id;
       let id: string | number = att.fbid || att.id || stickerId || -(++_attIndex);
       let url: string | null = null;
@@ -621,12 +685,13 @@ export class FacebookMQTTListener extends EventEmitter {
       let name: string | undefined;
       let fileSize: number | undefined;
       let mimeType: string | undefined;
+      let template: FbTemplate | undefined;
 
       try {
         const mercury = att?.mercury || {};
-        // Ưu tiên blob_attachment (ảnh/video/file/audio)
+        // Prefer blob_attachment (image / video / file / audio)
         const blob = mercury.blob_attachment;
-        // Fallback sticker_attachment - sticker không có blob, là mercury.sticker_attachment
+        // Fallback sticker_attachment - a sticker has no blob, it is mercury.sticker_attachment
         const sticker = !blob ? mercury.sticker_attachment : null;
         const typename: string = blob?.__typename || sticker?.__typename || '';
 
@@ -659,10 +724,26 @@ export class FacebookMQTTListener extends EventEmitter {
           attachmentType = 'file';
           url = blob?.url || blob?.preview?.uri || null;
           name = blob?.filename || blob?.name || undefined;
+        } else if (mercury.extensible_attachment) {
+          // Page / bot sample messages, shares, product cards…: before, these were not read → the `text` message was empty
+          const ext = mercury.extensible_attachment;
+          const parsed = templateFromStoryAttachment(ext);
+          if (isFbUnavailableTemplate(parsed)) {
+            // Facebook only sends the replacement card "File đính kèm không hiển thị" (Attachment not shown) over MQTT (the bridge normally receives the full copy, which writes
+            // later will replace it: saveFBMessage). Writes the structure for diagnosis, not the message content.
+            const story = ext?.story_attachment || {};
+            Logger.log(`[FBMqtt:${this.accountId}] template placeholder: attKeys=${Object.keys(att || {}).join(',')} extKeys=${Object.keys(ext || {}).join(',')} storyKeys=${Object.keys(story).join(',')} style=${JSON.stringify(story.style_list || [])} target=${story.target?.__typename || '-'}`);
+          }
+          if (parsed) {
+            template = parsed;
+            attachmentType = 'template';
+            url = parsed.url || null;
+            if (typeof id === 'number' && id < 0 && ext.legacy_attachment_id) id = String(ext.legacy_attachment_id);
+          }
         }
       } catch {}
 
-      return { id, url, attachmentType, name, fileSize, mimeType };
+      return { id, url, attachmentType, name, fileSize, mimeType, ...(template ? { template } : {}) };
     };
 
     // Parse ALL attachments (batch image sends have multiple)
@@ -689,6 +770,9 @@ export class FacebookMQTTListener extends EventEmitter {
       replyToMessageId: repliedToMsg,
       replyToSenderId: repliedToSender,
       type: threadType === 'user' ? 'user' : 'group',
+      // The thread key says it for sure (otherUserFbId = one-to-one, threadFbId = group)
+      ...(threadKey.otherUserFbId || threadKey.threadFbId ? { threadKind: threadType === 'user' ? 'user' as const : 'group' as const } : {}),
+      mentions: parseMqttMentions((delta as any).data?.prng),
       attachments: primaryAtt,
       ...(allAttachments.length > 1 ? { allAttachments } : {}),
     };
@@ -772,24 +856,24 @@ export class FacebookMQTTListener extends EventEmitter {
   private scheduleReconnect(fullReset: boolean = false): void {
     if (!this.shouldReconnect) return;
 
-    // ── BUG #1 fix: Guard chống double-schedule từ offline+close cascade ──
+    // ── BUG #1 fix: guard against double-scheduling from the offline + close cascade ──
     if (this._reconnectPending) {
       Logger.log(`[FBMqtt:${this.accountId}] Reconnect already pending - skipping duplicate`);
       return;
     }
     this._reconnectPending = true;
 
-    // ── Kiểm tra max retries ──────────────────────────────────────────
-    // BUG #4 fix: Không dừng hẳn sau MAX_RECONNECT_ATTEMPTS nữa.
-    // Thay vào đó chuyển sang phase 3: retry mỗi 5 phút vô thời hạn.
-    // Chỉ dừng thực sự khi cookie expired hoặc user chủ động disconnect.
+    // ── Check max retries ──────────────────────────────────────────
+    // BUG #4 fix: do not stop completely after MAX_RECONNECT_ATTEMPTS any more.
+    // Instead, switch to phase 3: retry every 5 minutes indefinitely.
+    // Only stop for real when the cookie has expired or the user disconnects on purpose.
     if (this.retryCount >= this.MAX_RECONNECT_ATTEMPTS && this.retryCount < this.PHASE3_THRESHOLD) {
       Logger.warn(`[FBMqtt:${this.accountId}] Max reconnect attempts (${this.MAX_RECONNECT_ATTEMPTS}) reached - entering slow retry phase...`);
     }
 
-    // ── Test connection health trước mỗi lần retry ────────────────────
-    // Nếu có health check function, kiểm tra cookie còn sống không.
-    // Cookie chết → không cần retry nữa, emit cookie_expired ngay.
+    // ── Test connection health before each retry ────────────────────
+    // If there is a health check function, check whether the cookie is still alive.
+    // Cookie dead → no need to retry any more, emit cookie_expired at once.
     if (this._healthCheckFn && this.retryCount > 0) {
       this._healthCheckFn().then(alive => {
         if (!alive) {
@@ -806,9 +890,9 @@ export class FacebookMQTTListener extends EventEmitter {
     // Phase 1 (attempts 0..PHASE2_THRESHOLD): exponential 3s→4.5s→...→60s
     // Phase 2 (attempts > PHASE2_THRESHOLD, ≤ PHASE3_THRESHOLD): steady 60s
     // Phase 3 (attempts > PHASE3_THRESHOLD): steady 5min indefinitely (BUG #4 fix)
-    //   → Không bao giờ dừng hẳn, trừ khi cookie expired hoặc user disconnect.
+    //   → Never stops completely, unless the cookie has expired or the user disconnects.
 
-    // Chuyển từ Phase 1 → Phase 2: bắt đầu health check timer
+    // Moving from Phase 1 → Phase 2: start the health check timer
     if (this.retryCount === this.PHASE2_THRESHOLD && !this.healthCheckTimer && this._healthCheckFn) {
       Logger.log(`[FBMqtt:${this.accountId}] Entering phase 2 - starting health check every 5min`);
       this.healthCheckTimer = setInterval(async () => {
@@ -826,9 +910,9 @@ export class FacebookMQTTListener extends EventEmitter {
             this.emit('connectionStatus', 'cookie_expired' as FBConnectionStatus);
           }
         } catch {
-          // Health check error - cứ tiếp tục retry
+          // Health check error - keep retrying anyway
         }
-      }, 5 * 60 * 1000); // 5 phút / lần
+      }, 5 * 60 * 1000); // every 5 minutes
     }
 
     const delay = fullReset ? 30000 : this.reconnectDelay;
@@ -837,7 +921,7 @@ export class FacebookMQTTListener extends EventEmitter {
       // Phase 1: exponential backoff 3s → 60s
       this.reconnectDelay = Math.min(this.reconnectDelay * 1.5, 60000);
     } else if (this.retryCount < this.PHASE3_THRESHOLD) {
-      // Phase 2: steady 60s (không tăng nữa)
+      // Phase 2: steady 60 s (no longer increasing)
       this.reconnectDelay = 60000;
     } else {
       // Phase 3: steady 5 minutes indefinitely (BUG #4 fix)
@@ -860,7 +944,7 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   /**
-   * Ngắt kết nối MQTT
+   * Disconnects the MQTT connection
    */
   public disconnect(): void {
     this.shouldReconnect = false;
@@ -884,24 +968,89 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   /**
-   * Kiểm tra có đang kết nối không
+   * Checks whether it is currently connected
    */
+  /**
+   * Foreground state like a visible Messenger web tab (fbchat's set_foreground, topic /foreground_state): Messenger only
+   * sends typing to foreground clients. The connection starts in the background (fg: false); FacebookService switches it
+   * while an ordinary chat is on screen.
+   */
+  public setForeground(foreground: boolean): void {
+    if (!this.client?.connected) return;
+    try {
+      this.client.publish('/foreground_state', JSON.stringify({ foreground }), { qos: 1 });
+    } catch (err: any) {
+      Logger.warn(`[FBMqtt:${this.accountId}] foreground state: ${err?.message || err}`);
+    }
+  }
+
   public isConnected(): boolean {
     return !!(this.client && this.client.connected);
   }
 
   /**
-   * Gắn hàm kiểm tra cookie health (do FacebookService cung cấp).
-   * Khi listener đang ở Phase 2 (retry kéo dài), nó sẽ gọi hàm này định kỳ
-   * để phát hiện cookie hết hạn → emit 'cookie_expired' và dừng retry.
+   * Connects again now instead of waiting out the backoff (FacebookService.reconnectAfterWake: the computer just woke up).
+   * The backoff grows while the machine dozes in and out of Modern Standby (60 s, later 5 minutes a try), and a socket from
+   * before the sleep is dead even while it still reads as connected. Left alone: a healthy socket, a connect attempt that
+   * just started, and a listener stopped on purpose (disconnect, expired cookie, overflow give-up).
+   */
+  public reconnectNow(reason: string): 'connected' | 'connecting' | 'reconnecting' | 'stopped' {
+    if (!this.shouldReconnect) return 'stopped';
+    if (this.isActuallyConnected()) return 'connected';
+    if (this.isConnecting && Date.now() - this.connectStartedAt < this.STALE_CONNECT_MS) {
+      // If this attempt fails, the next one comes quickly instead of after the old backoff
+      this.retryCount = 0;
+      this.reconnectDelay = 3000;
+      return 'connecting';
+    }
+    const staleSocket = !!this.client?.connected;
+    Logger.log(`[FBMqtt:${this.accountId}] Reconnecting now (${reason}) instead of waiting out the backoff (attempt ${this.retryCount}${staleSocket ? ', socket silent since before the sleep' : ''})`);
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.dropClient();
+    this._reconnectPending = false;
+    this.retryCount = 0;
+    this.reconnectDelay = 3000;
+    this.clearHealthCheck();
+    if (staleSocket) this.emit('connectionStatus', 'disconnected' as FBConnectionStatus);
+    this.connect();
+    return 'reconnecting';
+  }
+
+  /**
+   * Closes the current socket without its close / offline / error handlers (they would schedule a second reconnect). Keeps
+   * reconnecting on, unlike disconnect().
+   */
+  private dropClient(): void {
+    this.stopPingPong();
+    this.clearConnectTimeout();
+    if (this.client) {
+      const old = this.client;
+      this.client = null;
+      try {
+        old.removeAllListeners();
+        // An 'error' from the closing socket must not become an unhandled error event
+        old.on('error', () => {});
+        old.end(true);
+      } catch {}
+    }
+    this.isConnecting = false;
+  }
+
+  /**
+   * Attaches the cookie health check function (provided by FacebookService).
+   * While the listener is in Phase 2 (a long retry run), it calls this function periodically
+   * to detect an expired cookie → emits 'cookie_expired' and stops retrying.
    */
   public setHealthCheckFn(fn: () => Promise<boolean>): void {
     this._healthCheckFn = fn;
   }
 
   /**
-   * Reset reconnect state (khi user manual reconnect hoặc connect thành công).
-   * Đưa về phase 1 (fast backoff) để lần mất kết nối sau có response nhanh.
+   * Resets the reconnect state (on a manual reconnect by the user or a successful connect).
+   * Goes back to phase 1 (fast backoff) so the next disconnect gets a quick response.
    */
   public resetRetryCount(): void {
     this.retryCount = 0;
@@ -913,7 +1062,7 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   /**
-   * Hủy health check timer khi listener disconnect hẳn
+   * Cancels the health check timer when the listener fully disconnects
    */
   private clearHealthCheck(): void {
     if (this.healthCheckTimer) {
@@ -923,7 +1072,7 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   /**
-   * Hủy connect timeout guard
+   * Cancels the connect timeout guard
    */
   private clearConnectTimeout(): void {
     if (this.connectTimeout) {
@@ -935,9 +1084,9 @@ export class FacebookMQTTListener extends EventEmitter {
   // ─── Ping/Pong Health Tracking (BUG #2 fix) ──────────────────────────────
 
   /**
-   * Bắt đầu gửi ping định kỳ để kiểm tra kết nối MQTT còn sống.
-   * MQTT protocol hỗ trợ PINGREQ/PINGRESP - mqtt.js xử lý internal,
-   * nhưng ta track thời điểm pong cuối để detect silent disconnect.
+   * Starts sending a periodic ping to check that the MQTT connection is still alive.
+   * The MQTT protocol supports PINGREQ/PINGRESP - mqtt.js handles it internally,
+   * but we track the time of the last pong to detect a silent disconnect.
    */
   private startPingPong(): void {
     this.stopPingPong();
@@ -948,8 +1097,8 @@ export class FacebookMQTTListener extends EventEmitter {
       this.client.on('packetreceive', this._onPacketReceive);
     }
 
-    // Gửi ping application-level mỗi 30s qua MQTT publish (dummy message)
-    // Facebook MQTT server sẽ respond hoặc ít nhất giữ kết nối alive
+    // Send an application-level ping every 30 s through an MQTT publish (dummy message)
+    // The Facebook MQTT server will respond, or at least keep the connection alive
     this.pingTimer = setInterval(() => {
       if (!this.client?.connected) {
         Logger.warn(`[FBMqtt:${this.accountId}] Ping check: client not connected`);
@@ -957,24 +1106,24 @@ export class FacebookMQTTListener extends EventEmitter {
         return;
       }
 
-      // Kiểm tra thời gian từ pong cuối
+      // Check the time since the last pong
       const timeSinceLastPong = Date.now() - this.lastPongTime;
       if (timeSinceLastPong > 120000) {
-        // 2 phút không có bất kỳ packet nào → kết nối có thể đã chết
+        // 2 minutes without any packet → the connection may be dead
         Logger.warn(`[FBMqtt:${this.accountId}] No MQTT activity for ${Math.round(timeSinceLastPong / 1000)}s - connection may be dead`);
         this.handlePingTimeout();
       }
-    }, 30000); // Check mỗi 30s
+    }, 30000); // Check every 30 s
   }
 
   private _onPacketReceive = (_packet: any) => {
-    // Bất kỳ packet nào từ server cũng update lastPongTime
+    // Any packet from the server also updates lastPongTime
     this.lastPongTime = Date.now();
   };
 
   private handlePingTimeout(): void {
     this.stopPingPong();
-    // Force disconnect và reconnect để khôi phục kết nối
+    // Force disconnect and reconnect to recover the connection
     if (this.client) {
       try {
         this.client.removeAllListeners();
@@ -998,15 +1147,15 @@ export class FacebookMQTTListener extends EventEmitter {
   }
 
   /**
-   * Kiểm tra kết nối MQTT thực sự còn sống không.
-   * Khác với isConnected() - method này check cả:
-   * 1. client.connected (MQTT-level)
-   * 2. Thời gian từ packet cuối (application-level)
-   * Trả về true nếu kết nối thực sự healthy.
+   * Checks whether the MQTT connection is really still alive.
+   * Different from isConnected(): this method checks both:
+   * 1. client.connected (MQTT level)
+   * 2. the time since the last packet (application level)
+   * Returns true if the connection is really healthy.
    */
   public isActuallyConnected(): boolean {
     if (!this.client?.connected) return false;
-    // Nếu không có packet nào trong 2 phút → coi như đã chết
+    // No packet for 2 minutes → treat it as dead
     const timeSinceLastPong = Date.now() - this.lastPongTime;
     if (this.lastPongTime > 0 && timeSinceLastPong > 120000) return false;
     return true;

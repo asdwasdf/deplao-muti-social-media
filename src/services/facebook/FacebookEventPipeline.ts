@@ -36,6 +36,24 @@ const MAX_CRITICAL_QUEUE_SIZE = 2000;
 /** Dedup window — events with same ID within this window are dropped */
 const DEDUP_WINDOW_MS = 5000;
 
+/**
+ * Dedup key of a bridge event: type + message id; reactions add the reacting person, the reaction, the time; edits add the edit count.
+ * Before, only the message id was used → a reaction / edit / unsend arriving within 5 s of the message itself was treated as a duplicate and dropped (an unsend
+ * is an important event, so it also restarts the bridge).
+ */
+export function bridgeEventKey(evt: any): string {
+  const type = String(evt?.type || '');
+  const data = evt?.data || {};
+  const id = data.messageId || data.id;
+  if (!id) return `evt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  if (type === 'reaction' || type === 'e2eeReaction') {
+    const actor = data.userId ?? data.senderId ?? data.senderJid ?? '';
+    return `${type}:${id}:${actor}:${data.emoji ?? data.reaction ?? ''}:${data.timestampMs ?? ''}`;
+  }
+  if (type === 'messageEdit') return `${type}:${id}:${data.editCount ?? ''}:${data.newText ?? ''}`;
+  return `${type}:${id}`;
+}
+
 export class FacebookEventPipeline {
   private accountId: string;
   private queue: PipelineEvent[] = [];
@@ -87,8 +105,7 @@ export class FacebookEventPipeline {
 
     // Dedup by durable identity
     const now = Date.now();
-    const lastSeen = this.seenEvents.get(id);
-    if (this.queuedEventIds.has(id) || (lastSeen && (now - lastSeen) < DEDUP_WINDOW_MS)) {
+    if (this.isDuplicate(id)) {
       Logger.log(`[EventPipeline:${this.accountId}] Deduped event id=${id}`);
       return false;
     }
@@ -152,6 +169,15 @@ export class FacebookEventPipeline {
       this.seenCleanupTimer = null;
     }
     Logger.log(`[EventPipeline:${this.accountId}] Stopped. Processed=${this.processedCount} Dropped=${this.droppedCount}`);
+  }
+
+  /**
+   * An event with the same key that is waiting or has just been processed (within DEDUP_WINDOW_MS): enqueue drops it as a duplicate. The caller uses it
+   * to tell "dropped as a duplicate" (already handled) from "dropped because the queue is full" (needs recovery).
+   */
+  isDuplicate(id: string): boolean {
+    const lastSeen = this.seenEvents.get(id);
+    return this.queuedEventIds.has(id) || (lastSeen !== undefined && (Date.now() - lastSeen) < DEDUP_WINDOW_MS);
   }
 
   /**

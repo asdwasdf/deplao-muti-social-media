@@ -10,9 +10,9 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import ipc from '../../lib/ipc';
-import { useAppStore } from '../../store/appStore';
-import { useAccountStore } from '../../store/accountStore';
+import ipc from '@/lib/ipc';
+import { useAppStore } from '@/store/app/appStore';
+import { useAccountStore } from '@/store/accounts/accountStore';
 import { buildFacebookGroupPostUrl } from './postUrl';
 
 interface TemplateAttachment {

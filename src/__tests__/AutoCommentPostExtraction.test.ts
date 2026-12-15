@@ -21,7 +21,6 @@ import {
   recoverInterruptedAutoCommentJobs,
   selectNewestGroupPosts,
 } from '../services/facebook/FacebookAutoCommentService';
-import { parseGraphQLResponse } from '../services/facebook/FacebookScanService';
 import {
   isFacebookContentUnavailable,
   isFacebookGroupFeedGraphQLRequest,
@@ -142,18 +141,6 @@ describe('isFacebookGroupFeedGraphQLRequest', () => {
       'https://www.facebook.com/api/graphql/',
       'fb_api_req_friendly_name=useCometUFICreateCommentMutation&doc_id=456',
     )).toBe(false);
-  });
-});
-
-describe('parseGraphQLResponse', () => {
-  it('rejects GraphQL responses containing errors', () => {
-    expect(parseGraphQLResponse({
-      data: null,
-      errors: [{ message: 'PersistedQueryNotFound' }],
-    }, 'GroupFeed')).toEqual({
-      data: null,
-      error: 'PersistedQueryNotFound',
-    });
   });
 });
 

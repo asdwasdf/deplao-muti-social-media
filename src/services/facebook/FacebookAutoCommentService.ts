@@ -27,7 +27,7 @@ import {
 import axios from 'axios';
 import { buildFormData, buildGraphQLRequest, buildPostConfig, parseFBResponse, jsonMinimal, getNextReqId } from './FacebookUtils';
 import { assertFacebookMutationSuccess } from './FacebookGraphQLResult';
-import { uploadAttachment } from './FacebookAttachment';
+import { uploadAttachment } from './send/FacebookAttachment';
 import { isManagedAutoCommentImagePath, validateAutoCommentImageFile } from './AutoCommentImage';
 import * as fs from 'fs';
 import * as path from 'path';

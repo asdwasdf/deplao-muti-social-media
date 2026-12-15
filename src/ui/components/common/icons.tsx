@@ -1,14 +1,15 @@
 // ─── SVG Icon Library ────────────────────────────────────────────────────────
 // Standard 24×24 viewBox, stroke-based design (Feather-style).
-// Tất cả icon components đều nhận className để tuỳ chỉnh kích thước/màu.
-// Cách dùng: import { ChatIcon } from '@/components/common/icons';
+// All icon components accept className to customize the size / color.
+// Usage: import { ChatIcon } from '@/components/common/icons';
 
 import React from 'react';
 
 type IconProps = { className?: string; size?: number };
 
 function toSize(className?: string, size?: number): string {
-  if (className?.includes('w-') || className?.includes('h-')) return className || '';
+  // `size-4` counts as a size too: the default w-5 h-5 come later in the CSS and would win over it.
+  if (className?.includes('w-') || className?.includes('h-') || className?.includes('size-')) return className || '';
   return `w-${size || 5} h-${size || 5} ${className || ''}`;
 }
 
@@ -134,16 +135,17 @@ export const BellOffIcon = ({ className, size }: IconProps) => (
 
 export const BotIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
-    {/* Antenna */}
-    <path d="M12 2v3" />
-    <circle cx="12" cy="2" r="1" fill="currentColor" stroke="none" />
-    {/* Head - taller square */}
-    <rect x="4" y="6" width="16" height="15" rx="2" />
-    {/* Eyes - square dots */}
-    <rect x="8" y="11" width="2.5" height="3" rx="0.5" fill="currentColor" stroke="none" />
-    <rect x="13.5" y="11" width="2.5" height="3" rx="0.5" fill="currentColor" stroke="none" />
-    {/* Mouth */}
-    <line x1="9" y1="17" x2="15" y2="17" />
+    {/* Antenna with a ball */}
+    <path d="M12 6.5V4" />
+    <circle cx="12" cy="2.5" r="1.5" fill="currentColor" stroke="none" />
+    {/* Head: a little taller than wide, softly rounded like the other square icons */}
+    <rect x="4" y="6.5" width="16" height="14.5" rx="3" />
+    {/* Ears */}
+    <path d="M2 12.5v2.75" />
+    <path d="M22 12.5v2.75" />
+    {/* Eyes: short pills */}
+    <path d="M9.25 12.5v2" />
+    <path d="M14.75 12.5v2" />
   </svg>
 );
 
@@ -371,6 +373,13 @@ export const RefreshIcon = ({ className, size }: IconProps) => (
   </svg>
 );
 
+/** Clock with a counter-clockwise arrow: older messages ("Tải tin nhắn cũ"). */
+export const HistoryIcon = ({ className, size }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)} aria-hidden>
+    <path d="M3 12a9 9 0 1 0 2.64-6.36L3 8.27" /><path d="M3 3v5.27h5.27" /><path d="M12 7.5V12l3 2" />
+  </svg>
+);
+
 export const ShareIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
     <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" /><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
@@ -412,6 +421,12 @@ export const HomeIcon = ({ className, size }: IconProps) => (
 export const MenuIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
     <line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="18" x2="21" y2="18" />
+  </svg>
+);
+
+export const MoreHorizontalIcon = ({ className, size }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
+    <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" />
   </svg>
 );
 
@@ -485,6 +500,14 @@ export const TruckIcon = ({ className, size }: IconProps) => (
   </svg>
 );
 
+/** Truck with a "+" in its cargo box: create a shipping order (the plain truck stays for the shipping centre). */
+export const TruckPlusIcon = ({ className, size }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
+    <rect x="1" y="3" width="15" height="13" /><polygon points="16 8 20 8 23 11 23 16 16 16 16 8" /><circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" />
+    <line x1="8.5" y1="6.5" x2="8.5" y2="12.5" /><line x1="5.5" y1="9.5" x2="11.5" y2="9.5" />
+  </svg>
+);
+
 export const CreditCardIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
     <rect x="1" y="4" width="22" height="16" rx="2" ry="2" /><line x1="1" y1="10" x2="23" y2="10" />
@@ -497,9 +520,14 @@ export const DollarIcon = ({ className, size }: IconProps) => (
   </svg>
 );
 
+// Storefront with an awning (Lucide "store", ISC); HomeIcon is the house.
 export const StoreIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
-    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><polyline points="9 22 9 12 15 12 15 22" />
+    <path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7" />
+    <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+    <path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4" />
+    <path d="M2 7h20" />
+    <path d="M22 7v3a2 2 0 0 1-2 2a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7" />
   </svg>
 );
 
@@ -592,6 +620,13 @@ export const ClipboardIcon = ({ className, size }: IconProps) => (
 export const ClipboardListIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
     <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><rect x="8" y="2" width="8" height="4" rx="1" ry="1" /><line x1="8" y1="10" x2="16" y2="10" /><line x1="8" y1="14" x2="12" y2="14" />
+  </svg>
+);
+
+/** Task (Task management): a square with a check mark, like the Task tab. */
+export const CheckSquareIcon = ({ className, size }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
+    <path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
   </svg>
 );
 
@@ -796,6 +831,12 @@ export const SmartphoneIcon = ({ className, size }: IconProps) => (
 export const SunIcon = ({ className, size }: IconProps) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
     <circle cx="12" cy="12" r="5" /><line x1="12" y1="1" x2="12" y2="3" /><line x1="12" y1="21" x2="12" y2="23" /><line x1="4.22" y1="4.22" x2="5.64" y2="5.64" /><line x1="18.36" y1="18.36" x2="19.78" y2="19.78" /><line x1="1" y1="12" x2="3" y2="12" /><line x1="21" y1="12" x2="23" y2="12" /><line x1="4.22" y1="19.78" x2="5.64" y2="18.36" /><line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+  </svg>
+);
+
+export const MoonIcon = ({ className, size }: IconProps) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={toSize(className, size)}>
+    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
   </svg>
 );
 

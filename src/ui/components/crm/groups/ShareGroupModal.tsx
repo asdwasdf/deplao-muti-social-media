@@ -1,36 +1,40 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { toLocalMediaUrl } from '@/lib/media/localMedia';
 import ipc, { buildZaloAuth } from '@/lib/ipc';
-import { useAccountStore } from '@/store/accountStore';
-import { submitSharedGroup, DEFAULT_CATEGORIES, type SharedGroupCategory } from '@/lib/backendService';
+import { useAccountStore } from '@/store/accounts/accountStore';
+import { submitSharedGroup, DEFAULT_CATEGORIES, type SharedGroupCategory } from '@/lib/crm/backendService';
+import { tr } from '../../../../shared/i18n';
+import { trx } from '@/lib/i18n/trx';
+import { Button, Dialog, DialogClose, Input, Textarea } from '@/components/ui';
 
 // ─── Icons ──────────────────────────────────────────────────────────────────
 
 const SpinIcon = (
-  <svg className="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+  <svg className="animate-spin" width="0.875rem" height="0.875rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
     <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
   </svg>
 );
 
 const CheckIcon = (
-  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+  <svg width="1.25rem" height="1.25rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
     <polyline points="20 6 9 17 4 12"/>
   </svg>
 );
 
 const SearchIcon = (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+  <svg width="0.8125rem" height="0.8125rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
   </svg>
 );
 
 const AlertIcon = (
-  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+  <svg width="0.875rem" height="0.875rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
     <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
   </svg>
 );
 
 const LinkIcon = (
-  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+  <svg width="0.8125rem" height="0.8125rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
   </svg>
@@ -68,11 +72,11 @@ export default function ShareGroupModal({
   } | null>(null);
   const autoResolveRef = useRef(false);
 
-  // ── Auto-resolve link khi modal mở với link có sẵn ───────────────────────
+  // ── Auto-resolve the link when the modal opens with a link already filled in ───────────────────────
   useEffect(() => {
     if (initGroupId && !autoResolveRef.current) {
       autoResolveRef.current = true;
-      // Delay nhẹ để render xong
+      // Short delay so rendering finishes
       setTimeout(() => handleResolveLink(), 100);
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -92,10 +96,10 @@ export default function ShareGroupModal({
 
     try {
       const acc = useAccountStore.getState().getActiveAccount();
-      if (!acc) { setLinkError('Không tìm thấy tài khoản'); return; }
+      if (!acc) { setLinkError(tr('Không tìm thấy tài khoản')); return; }
       const auth = buildZaloAuth(acc, pageId);
 
-      // Nếu chỉ nhập ID → convert sang link dạng https://zalo.me/g/...
+      // If only an ID is entered → convert it to a link of the form https://zalo.me/g/...
       let linkOrId = linkInput.trim();
       if (/^\d+$/.test(linkOrId)) {
         linkOrId = `https://zalo.me/g/${linkOrId}`;
@@ -103,7 +107,7 @@ export default function ShareGroupModal({
 
       const res: any = await ipc.zalo?.getGroupLinkInfo({ auth, link: linkOrId, memberPage: 1 });
       if (!res?.success || !res?.response?.groupId) {
-        setLinkError(res?.error || 'Không tìm thấy nhóm từ link này');
+        setLinkError(res?.error || tr('Không tìm thấy nhóm từ link này'));
         return;
       }
       const data = res.response;
@@ -114,7 +118,7 @@ export default function ShareGroupModal({
 
       setResolvedGroup({ groupId: gid, name, avatar, memberCount });
     } catch (err: any) {
-      setLinkError(err.message || 'Lỗi không xác định');
+      setLinkError(err.message || tr('Lỗi không xác định'));
     } finally {
       setLinkLoading(false);
     }
@@ -140,7 +144,7 @@ export default function ShareGroupModal({
         setTimeout(() => onSubmitted(), 3000);
       }
     } catch (err: any) {
-      setResult({ success: false, message: err.message || 'Lỗi không xác định' });
+      setResult({ success: false, message: err.message || tr('Lỗi không xác định') });
     } finally {
       setSubmitting(false);
     }
@@ -150,27 +154,21 @@ export default function ShareGroupModal({
   const canSubmit = resolvedGroup && !submitting;
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onClick={onClose}>
-      <div className="bg-gray-800 border border-gray-600 rounded-2xl w-full max-w-[520px] max-h-[85vh] shadow-2xl flex flex-col overflow-hidden"
-        onClick={e => e.stopPropagation()}>
+    <Dialog open onOpenChange={open => { if (!open) onClose(); }} size="lg" dirty={note.trim() !== ''} className="max-w-[32.5rem] max-h-[85vh] flex flex-col overflow-hidden">
 
         {/* Header — fixed */}
-        <div className="flex items-center gap-3 px-6 py-4 border-b border-gray-700 flex-shrink-0">
+        <div className="flex items-center gap-3 px-6 py-4 border-b border-border flex-shrink-0">
           <div className="w-10 h-10 rounded-xl bg-green-500/15 border border-green-500/30 flex items-center justify-center flex-shrink-0">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2.5">
+            <svg width="1.125rem" height="1.125rem" viewBox="0 0 24 24" fill="none" stroke="#4ade80" strokeWidth="2.5">
               <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
               <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
             </svg>
           </div>
           <div className="flex-1">
-            <h3 className="font-semibold text-white text-sm">Chia sẻ nhóm</h3>
-            <p className="text-xs text-gray-400 mt-0.5">Chia sẻ nhóm lên hệ thống chờ admin duyệt</p>
+            <h3 className="font-semibold text-foreground text-sm">{tr('Chia sẻ nhóm')}</h3>
+            <p className="text-xs text-muted-foreground mt-0.5">{tr('Chia sẻ nhóm lên hệ thống chờ admin duyệt')}</p>
           </div>
-          <button onClick={onClose} className="text-gray-500 hover:text-gray-300 transition-colors p-1">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
+          <DialogClose />
         </div>
 
         {/* Scrollable content */}
@@ -184,13 +182,13 @@ export default function ShareGroupModal({
                   {CheckIcon}
                 </div>
                 <div>
-                  <p className="text-sm text-green-400 font-semibold">Chia sẻ thành công!</p>
-                  <p className="text-xs text-gray-400 mt-1">Nhóm của bạn đang chờ admin duyệt</p>
+                  <p className="text-sm text-green-400 font-semibold">{tr('Chia sẻ thành công!')}</p>
+                  <p className="text-xs text-muted-foreground mt-1">{tr('Nhóm của bạn đang chờ admin duyệt')}</p>
                 </div>
               </div>
-              <div className="bg-gray-700/50 rounded-xl p-4 flex items-center gap-3">
+              <div className="bg-muted/50 rounded-xl p-4 flex items-center gap-3">
                 {avatarUrl ? (
-                  <img src={avatarUrl} alt={displayName || pageId}
+                  <img src={toLocalMediaUrl(avatarUrl)} alt={displayName || pageId}
                     className="w-10 h-10 rounded-full object-cover flex-shrink-0" />
                 ) : (
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center text-white font-bold text-sm flex-shrink-0">
@@ -198,17 +196,17 @@ export default function ShareGroupModal({
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm text-white font-medium truncate">{displayName || 'Người dùng'}</p>
-                  <p className="text-[11px] text-gray-500">UID: {pageId}</p>
+                  <p className="text-sm text-foreground font-medium truncate">{displayName || tr('Người dùng')}</p>
+                  <p className="text-11 text-subtle-foreground">{trx('UID: {{pageId}}', { pageId })}</p>
                 </div>
               </div>
               <div className="text-center py-1">
-                <p className="text-xs text-gray-400">Cảm ơn bạn đã đóng góp nhóm cho cộng đồng! 🎉</p>
-                <p className="text-[11px] text-gray-500 mt-1">Nhóm sẽ xuất hiện sau khi admin duyệt.</p>
+                <p className="text-xs text-muted-foreground">{tr('Cảm ơn bạn đã đóng góp nhóm cho cộng đồng! 🎉')}</p>
+                <p className="text-11 text-subtle-foreground mt-1">{tr('Nhóm sẽ xuất hiện sau khi admin duyệt.')}</p>
               </div>
               <button onClick={onClose}
-                className="w-full py-2.5 rounded-xl bg-gray-700 text-gray-300 text-sm hover:bg-gray-600 transition-colors">
-                Đóng
+                className="press w-full py-2.5 rounded-xl bg-muted text-foreground/80 text-sm hover:bg-accent transition-colors">
+                {tr('Đóng')}
               </button>
             </div>
           )}
@@ -223,27 +221,27 @@ export default function ShareGroupModal({
           {/* Form */}
           {!result && (
             <>
-              {/* ── Step 1: Nhập link nhóm ──────────────────────────────── */}
+              {/* ── Step 1: Enter the group link ──────────────────────────────── */}
               <div>
-                <label className="text-xs text-gray-400 mb-1.5 block font-medium">Link nhóm Zalo</label>
+                <label className="text-xs text-muted-foreground mb-1.5 block font-medium">{tr('Link nhóm Zalo')}</label>
                 <div className="flex gap-2">
                   <div className="relative flex-1">
-                    <div className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500">{LinkIcon}</div>
-                    <input type="text" value={linkInput} onChange={e => { setLinkInput(e.target.value); setLinkError(''); setResolvedGroup(null); }}
+                    <div className="absolute left-3 top-1/2 -translate-y-1/2 text-subtle-foreground">{LinkIcon}</div>
+                    <Input type="text" value={linkInput} onChange={e => { setLinkInput(e.target.value); setLinkError(''); setResolvedGroup(null); }}
                       onKeyDown={e => { if (e.key === 'Enter' && !linkLoading) handleResolveLink(); }}
-                      placeholder="https://zalo.me/g/xxxxxx hoặc Group ID"
-                      className="w-full bg-gray-700 border border-gray-600 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-green-500" />
+                      placeholder={tr('https://zalo.me/g/xxxxxx hoặc Group ID')}
+                      className="w-full pl-9 pr-3" />
                   </div>
                   <button onClick={handleResolveLink}
                     disabled={linkLoading || !linkInput.trim()}
-                    className="px-4 py-2 bg-gray-600 hover:bg-gray-500 disabled:opacity-50 text-white text-sm font-medium rounded-xl transition-colors flex items-center gap-1.5 flex-shrink-0">
-                    {linkLoading ? <>{SpinIcon} Đang tải...</> : 'Tra cứu'}
+                    className="px-4 py-2 bg-accent hover:bg-accent disabled:opacity-50 text-foreground text-sm font-medium rounded-xl transition-colors flex items-center gap-1.5 flex-shrink-0 press">
+                    {linkLoading ? <>{trx('{{SpinIcon}} Đang tải...', { SpinIcon })}</> : tr('Tra cứu')}
                   </button>
                 </div>
 
                 {/* Link error */}
                 {linkError && (
-                  <div className="mt-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-[11px] text-red-400 flex items-center gap-1.5">
+                  <div className="mt-2 px-3 py-2 bg-red-500/10 border border-red-500/30 rounded-lg text-11 text-red-400 flex items-center gap-1.5">
                     {AlertIcon} {linkError}
                   </div>
                 )}
@@ -260,38 +258,38 @@ export default function ShareGroupModal({
                       </div>
                     )}
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm text-white font-medium truncate">{resolvedGroup.name}</p>
-                      <p className="text-[11px] text-gray-400">ID: {resolvedGroup.groupId}</p>
+                      <p className="text-sm text-foreground font-medium truncate">{resolvedGroup.name}</p>
+                      <p className="text-11 text-muted-foreground">{trx('ID: {{groupId}}', { groupId: resolvedGroup.groupId })}</p>
                     </div>
-                    <span className="px-2 py-0.5 bg-green-500/20 text-green-400 text-[10px] font-medium rounded-full">Hợp lệ ✓</span>
+                    <span className="px-2 py-0.5 bg-green-500/20 text-green-400 text-10 font-medium rounded-full">{tr('Hợp lệ ✓')}</span>
                   </div>
                 )}
               </div>
 
-              {/* ── Step 2: Chọn danh mục ──────────────────────────────── */}
+              {/* ── Step 2: Choose a category ──────────────────────────────── */}
               <div>
-                <label className="text-xs text-gray-400 mb-1.5 block font-medium">Chọn danh mục</label>
-                <div className="grid grid-cols-4 gap-1.5 max-h-[240px] overflow-y-auto pr-1">
+                <label className="text-xs text-muted-foreground mb-1.5 block font-medium">{tr('Chọn danh mục')}</label>
+                <div className="grid grid-cols-4 gap-1.5 max-h-60 overflow-y-auto pr-1">
                   {DEFAULT_CATEGORIES.map(cat => (
                     <button key={cat.id} onClick={() => setSelectedCategoryId(cat.id)}
                       className={`px-1.5 py-2 rounded-lg border text-center transition-colors
                         ${selectedCategoryId === cat.id
-                          ? 'border-green-500 bg-green-500/10 text-white'
-                          : 'border-gray-600 text-gray-400 hover:border-gray-500'}`}>
+                          ? 'border-green-500 bg-green-500/10 text-foreground'
+                          : 'border-input text-muted-foreground hover:border-border-strong'} press`}>
                       <span className="text-lg block">{cat.icon}</span>
-                      <span className="mt-0.5 block truncate text-[9px] leading-tight">{cat.name}</span>
+                      <span className="mt-0.5 block truncate text-9 leading-tight">{cat.name}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
-              {/* ── Step 3: Ghi chú ────────────────────────────────────── */}
+              {/* ── Step 3: Note ────────────────────────────────────── */}
               <div>
-                <label className="text-xs text-gray-400 mb-1.5 block font-medium">Ghi chú (tùy chọn)</label>
-                <textarea value={note} onChange={e => setNote(e.target.value)}
-                  placeholder="Nhóm chất lượng, nhiều người mua hàng, nên tham gia..."
+                <label className="text-xs text-muted-foreground mb-1.5 block font-medium">{tr('Ghi chú (tùy chọn)')}</label>
+                <Textarea value={note} onChange={e => setNote(e.target.value)}
+                  placeholder={tr('Nhóm chất lượng, nhiều người mua hàng, nên tham gia...')}
                   rows={2}
-                  className="w-full bg-gray-700 border border-gray-600 rounded-xl px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-green-500 resize-none" />
+                  className="w-full resize-none" />
               </div>
             </>
           )}
@@ -299,27 +297,26 @@ export default function ShareGroupModal({
 
         {/* Actions — fixed bottom */}
         {!result && (
-          <div className="flex gap-2 px-6 py-4 border-t border-gray-700 flex-shrink-0">
-            <button onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl bg-gray-700 text-gray-300 text-sm hover:bg-gray-600 transition-colors">
-              Hủy
-            </button>
-            <button onClick={handleSubmit}
+          <div className="flex gap-2 px-6 py-4 border-t border-border flex-shrink-0">
+            <Button variant="secondary" onClick={onClose}
+              className="flex-1">
+              {tr('Hủy')}
+            </Button>
+            <Button onClick={handleSubmit}
               disabled={!canSubmit}
-              className="flex-1 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2">
-              {submitting ? <>{SpinIcon} Đang gửi...</> : (
+              className="flex-1 gap-2">
+              {submitting ? <>{trx('{{SpinIcon}} Đang gửi...', { SpinIcon })}</> : (
                 <>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                  <svg width="0.875rem" height="0.875rem" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                     <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
                     <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
                   </svg>
-                  Chia sẻ nhóm này
+                  {tr('Chia sẻ nhóm này')}
                 </>
               )}
-            </button>
+            </Button>
           </div>
         )}
-      </div>
-    </div>
+    </Dialog>
   );
 }

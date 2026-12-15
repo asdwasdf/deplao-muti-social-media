@@ -15,8 +15,13 @@ data/*
 .DS_Store
 tmp/
 docs/*
+!docs/fbchat-v*-vendor-manifest.json
+scripts/*
 .vscode/
 src/__tests__/*
+src/.tmp-go-build-cache/*
+src/bridge-whatsapp/build/
+src/bridge-instagram/build/
 .gitmodules
 
 # Playwright cache
@@ -28,3 +33,5 @@ playwright-browsers/
 *.swo
 *~
 
+examples
+CLAUDE.md
