@@ -189,7 +189,7 @@ export default function AddAccountModal({ onClose }: AddAccountModalProps) {
                   <MessengerLogo size={32} />
                 </div>
                 <div className="text-center">
-                  <p className="text-foreground font-semibold text-sm">Messenger</p>
+                  <p className="text-foreground font-semibold text-sm">Facebook</p>
                   <p className="text-muted-foreground text-xs mt-0.5">{tr('Đăng nhập tài khoản')}</p>
                 </div>
               </button>
