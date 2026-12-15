@@ -7,7 +7,14 @@
 import { EventEmitter } from 'events';
 import { v4 as uuid } from 'uuid';
 import { resolvePlaywrightBrowserPath } from './FacebookUtils';
+import fs from 'fs';
+import path from 'path';
 import { resolveLoginProxy } from './browserLoginProxy';
+import AccountBrowserService, { launchOptions } from './AccountBrowserService';
+import { accountProfileDir, loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/profilePaths';
+import { readOrCreateDevice } from './browserProfile/device';
+import { promoteLoginProfile, removeDirQuiet } from './browserProfile/profileStore';
+import { getChromiumMajor } from './browserProfile/chromiumVersion';
 import Logger from '../../utils/Logger';
 import DatabaseService from '../database/DatabaseService';
 
@@ -54,7 +61,8 @@ type QueueItem = {
 type ActiveAttempt = {
   sessionId: string;
   context: import('playwright').BrowserContext | null;
-  browser: import('playwright').Browser | null;
+  /** Login profile dir; deleted on cancel/error, moved to the account's profile on success. */
+  tempDir: string | null;
   pollTimer: ReturnType<typeof setInterval> | null;
   expiryTimer: ReturnType<typeof setTimeout> | null;
   proxyId: number | null;
@@ -124,7 +132,7 @@ class BrowserLoginService {
     const attempt: ActiveAttempt = {
       sessionId: next.sessionId,
       context: null,
-      browser: null,
+      tempDir: null,
       pollTimer: null,
       expiryTimer: null,
       proxyId: next.params.proxyId ?? null,
@@ -161,29 +169,18 @@ class BrowserLoginService {
       const proxyOpt = resolveLoginProxy(attempt.proxyId, (id) => DatabaseService.getInstance().getProxyById(id));
       if (proxyOpt) this.currentProxyUrl = proxyOpt.server;
 
-      const browser = await playwright.chromium.launch({
-        executablePath: browserPath,
-        // Theo lựa chọn của user (mặc định hiện cửa sổ); proxy áp dụng ở context nên không cần ép headless
-        headless: attempt.headless,
-        args: [
-          '--no-sandbox',
-          '--disable-blink-features=AutomationControlled',
-          '--disable-features=IsolateOrigins,site-per-process',
-        ],
-      });
-      attempt.browser = browser;
-
-      const context = await browser.newContext({
-        ...(proxyOpt ? { proxy: proxyOpt } : {}),
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
-        locale: 'vi-VN',
-        viewport: { width: 1280, height: 800 },
-        timezoneId: 'Asia/Ho_Chi_Minh',
-        extraHTTPHeaders: { 'sec-ch-ua-platform': '"Windows"' },
-      });
+      // Log in on a fresh persistent profile that becomes the account's browser profile after success
+      const root = currentProfilesRoot();
+      const tempDir = loginTempDir(root, attempt.sessionId);
+      attempt.tempDir = tempDir;
+      const device = readOrCreateDevice(tempDir, await getChromiumMajor(), []);
+      const context = await playwright.chromium.launchPersistentContext(
+        tempDir,
+        launchOptions(device, proxyOpt, attempt.headless, browserPath),
+      );
       attempt.context = context;
 
-      const page = await context.newPage();
+      const page = context.pages()[0] ?? (await context.newPage());
       attempt.onEvent({ kind: 'navigating' });
 
       // Anti-bot: xoá navigator.webdriver
@@ -217,6 +214,8 @@ class BrowserLoginService {
         throw new Error('Cookie thiếu c_user hoặc xs. Có thể tài khoản bị checkpoint.');
       }
       const cookieString = Object.entries(cookieMap).map(([n, v]) => `${n}=${v}`).join('; ');
+
+      await this.keepLoginProfile(attempt, cookieMap.c_user, root);
 
       attempt.done = true;
       attempt.onEvent({
@@ -280,6 +279,26 @@ class BrowserLoginService {
     });
   }
 
+  /**
+   * Turns the login profile into the account's profile. A failure here does not fail the login: the cookie is valid,
+   * only the profile is not kept (the account's browser then starts from the saved cookie).
+   */
+  private async keepLoginProfile(attempt: ActiveAttempt, facebookId: string, root: string): Promise<void> {
+    const tempDir = attempt.tempDir;
+    if (!tempDir) return;
+    try {
+      fs.writeFileSync(path.join(tempDir, SESSION_MARKER), String(Date.now()));
+      if (attempt.context) await attempt.context.close().catch(() => {});
+      attempt.context = null;
+      // The account's own browser may be open on the old profile (re-login): close it before replacing the dir
+      await AccountBrowserService.getInstance().close(facebookId);
+      promoteLoginProfile(tempDir, accountProfileDir(root, facebookId));
+      attempt.tempDir = null;
+    } catch (err: any) {
+      Logger.warn(`[BrowserLoginService] Could not keep the login profile: ${err.message}`);
+    }
+  }
+
   private async disposeActive(): Promise<void> {
     if (!this.active) return;
     const a = this.active;
@@ -287,7 +306,7 @@ class BrowserLoginService {
     if (a.pollTimer) clearInterval(a.pollTimer);
     if (a.expiryTimer) clearTimeout(a.expiryTimer);
     try { if (a.context) await a.context.close().catch(() => {}); } catch {}
-    try { if (a.browser) await a.browser.close().catch(() => {}); } catch {}
+    if (a.tempDir) removeDirQuiet(a.tempDir);
     this.currentProxyUrl = null;
   }
 
@@ -298,6 +317,17 @@ class BrowserLoginService {
   get queueLength(): number {
     return this.queue.length;
   }
+}
+
+function currentProfilesRoot(): string {
+  const wm = require('../../utils/app/WorkspaceManager').default.getInstance();
+  return profilesRoot(wm.resolveMediaPath(wm.getRuntimeWorkspace()));
+}
+
+/** Deletes login profiles of logins interrupted by an app exit. Call once at startup. */
+export function cleanupAbandonedLoginProfiles(): number {
+  const { cleanupLoginTempDirs } = require('./browserProfile/profileStore');
+  return cleanupLoginTempDirs(currentProfilesRoot());
 }
 
 export default BrowserLoginService;

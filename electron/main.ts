@@ -1723,6 +1723,13 @@ app.whenReady().then(async () => {
     // Each channel runtime: reconnect its saved accounts, then its watchdogs (Facebook wake reconnect, Telegram bot health
     // check), in registration order. Zalo connects through startupAllWorkspaces below.
     startChannelConnectors();
+    // Facebook browser login profiles left behind by a login the app was closed in the middle of
+    try {
+      const removed = require('../src/services/facebook/BrowserLoginService').cleanupAbandonedLoginProfiles();
+      if (removed) console.log(`[main] removed ${removed} abandoned Facebook login profile(s)`);
+    } catch (err: any) {
+      console.error('[main] login profile cleanup error:', err?.message || err);
+    }
     // One-time: Telegram messages sent before 26.10.3 carry the machine's clock time → re-sort them by the adjacent message on Telegram (after the app has settled).
     // An employee machine only keeps a copy of Boss's DB → do not modify it.
     try {
