@@ -1,0 +1,177 @@
+import { EventEmitter } from 'events';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { AccountBrowserService, launchOptions, type AccountBrowserDeps } from '../services/facebook/AccountBrowserService';
+import { pickDevice } from '../services/facebook/browserProfile/device';
+
+class FakeContext extends EventEmitter {
+  closed = false;
+  pagesList: any[] = [];
+  addCookies = jest.fn(async () => {});
+  newPage = jest.fn(async () => {
+    const page = { goto: jest.fn(async () => {}), bringToFront: jest.fn(async () => {}), close: jest.fn(async () => {}), url: () => 'https://www.facebook.com/', isClosed: () => false };
+    this.pagesList.push(page);
+    return page;
+  });
+  pages() { return this.pagesList; }
+  close = jest.fn(async () => { this.closed = true; this.emit('close'); });
+}
+
+function setup(over: Partial<AccountBrowserDeps> = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abs-'));
+  const contexts: FakeContext[] = [];
+  const proxies: Record<number, any> = {
+    1: { id: 1, name: 'P1', type: 'http', host: 'h1', port: 1 },
+    2: { id: 2, name: 'P2', type: 'http', host: 'h2', port: 2 },
+    4: { id: 4, name: 'Old', type: 'socks4', host: 'h4', port: 4 },
+  };
+  const account = { facebookId: '111', internalId: 'uuid-1', proxyId: 1 as number | null };
+  const launch = jest.fn(async (_dir: string, _opts: any) => {
+    const c = new FakeContext();
+    contexts.push(c);
+    return c as any;
+  });
+  const deps: AccountBrowserDeps = {
+    launch,
+    profilesRoot: () => root,
+    resolveAccount: () => ({ ...account }),
+    accountsOnProxy: () => [],
+    getProxyById: (id) => proxies[id] ?? null,
+    getCookie: () => 'c_user=111; xs=abc',
+    chromeMajor: async () => 140,
+    busyWaitMs: 50,
+    ...over,
+  };
+  return { svc: AccountBrowserService.createForTest(deps), launch, contexts, account, root };
+}
+
+describe('AccountBrowserService.open', () => {
+  test('a second open reuses the running browser', async () => {
+    const { svc, launch } = setup();
+    expect((await svc.open('111')).success).toBe(true);
+    const again = await svc.open('111');
+    expect(again).toMatchObject({ success: true, alreadyOpen: true });
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  test('two opens at the same time launch one browser', async () => {
+    const { svc, launch } = setup();
+    await Promise.all([svc.open('111'), svc.open('111')]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  test('an unusable proxy refuses to launch instead of using the real IP', async () => {
+    const { svc, launch, account } = setup();
+    account.proxyId = 4;
+    const r = await svc.open('111');
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/SOCKS4/);
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  test('closing the window lets the next open relaunch', async () => {
+    const { svc, launch, contexts } = setup();
+    await svc.open('111');
+    contexts[0].emit('close');
+    await svc.open('111');
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  test('a changed proxy relaunches through the new proxy', async () => {
+    const { svc, launch, contexts, account } = setup();
+    await svc.open('111');
+    account.proxyId = 2;
+    await svc.open('111');
+    expect(contexts[0].close).toHaveBeenCalled();
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(launch.mock.calls[1][1].proxy.server).toBe('http://h2:2');
+  });
+
+  test('stored cookie is seeded only when the profile is created', async () => {
+    const { svc, contexts, root } = setup();
+    await svc.open('111');
+    expect(contexts[0].addCookies).toHaveBeenCalledTimes(1);
+    expect((contexts[0].addCookies.mock.calls[0] as any)[0]).toHaveLength(2);
+    expect(fs.existsSync(path.join(root, '111', 'deplao-device.json'))).toBe(true);
+    await svc.close('111');
+    await svc.open('111');
+    expect(contexts[1].addCookies).not.toHaveBeenCalled();
+  });
+
+  test('a failed first launch still seeds the cookie on the next one', async () => {
+    const { svc, launch, contexts } = setup();
+    launch.mockRejectedValueOnce(new Error('spawn failed'));
+    expect((await svc.open('111')).success).toBe(false);
+    await svc.open('111');
+    expect(contexts[0].addCookies).toHaveBeenCalledTimes(1);
+  });
+
+  test('an account without cookie still opens an empty profile', async () => {
+    const { svc, contexts } = setup({ getCookie: () => null });
+    expect((await svc.open('111')).success).toBe(true);
+    expect(contexts[0].addCookies).not.toHaveBeenCalled();
+  });
+
+  test('launches headed with the device of the profile', async () => {
+    const { svc, launch } = setup();
+    await svc.open('111');
+    const opts = launch.mock.calls[0][1];
+    expect(opts.headless).toBe(false);
+    expect(opts.userAgent).toContain('Chrome/140.0.0.0');
+  });
+});
+
+describe('AccountBrowserService.withPage', () => {
+  test('runs headless and closes when nothing is open', async () => {
+    const { svc, launch, contexts } = setup();
+    expect(await svc.withPage('111', async () => 7)).toBe(7);
+    expect(launch.mock.calls[0][1].headless).toBe(true);
+    expect(contexts[0].close).toHaveBeenCalled();
+  });
+
+  test('uses a tab of the open browser and leaves it open', async () => {
+    const { svc, launch, contexts } = setup();
+    await svc.open('111');
+    await svc.withPage('111', async () => 1);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(contexts[0].close).not.toHaveBeenCalled();
+  });
+
+  test('open while a headless run holds the profile times out with a clear error', async () => {
+    const { svc } = setup();
+    let release!: () => void;
+    const run = svc.withPage('111', () => new Promise<void>((r) => { release = r; }));
+    await new Promise((r) => setTimeout(r, 10));
+    const r = await svc.open('111');
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/tác vụ tự động/);
+    release();
+    await run;
+  });
+
+  test('open waits for a headless run to finish, then opens headed', async () => {
+    const { svc, launch } = setup({ busyWaitMs: 2000 });
+    let release!: () => void;
+    const run = svc.withPage('111', () => new Promise<void>((r) => { release = r; }));
+    await new Promise((r) => setTimeout(r, 10));
+    const opening = svc.open('111');
+    setTimeout(() => release(), 50);
+    await run;
+    expect((await opening).success).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(launch.mock.calls[1][1].headless).toBe(false);
+  });
+});
+
+describe('launchOptions', () => {
+  test('locale, timezone and platform header', () => {
+    const d = pickDevice(140, [], () => 0.99);
+    const o: any = launchOptions(d, { server: 'http://h:1' }, true, '/chrome');
+    expect(o.locale).toBe('vi-VN');
+    expect(o.timezoneId).toBe('Asia/Ho_Chi_Minh');
+    expect(o.extraHTTPHeaders['sec-ch-ua-platform']).toBe(d.secChUaPlatform);
+    expect(o.proxy).toEqual({ server: 'http://h:1' });
+    expect(o.executablePath).toBe('/chrome');
+  });
+});

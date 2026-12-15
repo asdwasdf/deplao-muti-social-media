@@ -1,0 +1,26 @@
+import Logger from '../../../utils/Logger';
+import { resolvePlaywrightBrowserPath } from '../FacebookUtils';
+
+const FALLBACK_MAJOR = 140;
+let cached: Promise<number> | null = null;
+
+/** Major version of the bundled Chromium, read once per process, so profile UAs match the real engine. */
+export function getChromiumMajor(): Promise<number> {
+  if (!cached) {
+    cached = (async () => {
+      let browser: any;
+      try {
+        const playwright = await import('playwright');
+        browser = await playwright.chromium.launch({ executablePath: resolvePlaywrightBrowserPath(), headless: true });
+        const major = parseInt(String(browser.version()).split('.')[0], 10);
+        return Number.isFinite(major) && major > 0 ? major : FALLBACK_MAJOR;
+      } catch (err: any) {
+        Logger.warn(`[chromiumVersion] could not read Chromium version: ${err?.message}`);
+        return FALLBACK_MAJOR;
+      } finally {
+        if (browser) await browser.close().catch(() => {});
+      }
+    })();
+  }
+  return cached;
+}
