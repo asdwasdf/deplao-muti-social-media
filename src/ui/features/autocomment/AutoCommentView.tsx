@@ -14,6 +14,7 @@ import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { buildFacebookGroupPostUrl } from './postUrl';
+import CommentLimitCard from './CommentLimitCard';
 
 interface TemplateAttachment {
   file_path: string;
@@ -1094,6 +1095,8 @@ export const AutoCommentView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {selectedAccountId && <CommentLimitCard accountId={selectedAccountId} refreshSignal={jobsByConfig} />}
 
         {/* Demo cào bài mới theo Group ID */}
         {fbAccounts.length > 0 && (
