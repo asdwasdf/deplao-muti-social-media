@@ -13,7 +13,6 @@
 
 import DatabaseService from '../database/DatabaseService';
 import FacebookService from './FacebookService';
-import { BrowserDebugService } from './BrowserDebugService';
 import { secureGet } from '../secure/SecureSettingsService';
 import Logger from '../../utils/Logger';
 import { v4 as uuid } from 'uuid';
@@ -895,29 +894,9 @@ export class FacebookAutoCommentService {
         `posts:${count(/(?:\/|\\\/)posts(?:\/|\\\/)/g)},storyFbid:${count(/story_fbid/g)},postId:${count(/post_id/g)}}`
       );
 
-      if (posts.length >= limit) return selectNewestGroupPosts(posts, limit);
-
-      const rendered = await BrowserDebugService.getInstance().renderWithCookie(accountId, feedUrl, {
-        maxScrolls: Math.min(30, Math.max(6, limit)),
-        scrollDelayMs: 1500,
-        stableScrolls: 4,
-      });
-      if (rendered.success && rendered.html) {
-        const renderedPosts = this.parseWwwGroupFeed(rendered.html, groupId);
-        Logger.log(
-          `[AutoComment] browser group=${groupId} url=${rendered.url || 'none'} ` +
-          `title=${JSON.stringify(rendered.title || '')} feedReady=${!!rendered.feedReady} ` +
-          `htmlLen=${rendered.html.length} posts=${renderedPosts.length} ` +
-          `firstPid=${renderedPosts[0]?.postId || 'none'} ` +
-          `queries=${JSON.stringify(rendered.graphqlQueries || [])}`
-        );
-        const mergedPosts = selectNewestGroupPosts([...posts, ...renderedPosts], limit);
-        if (mergedPosts.length > 0) return mergedPosts;
-      } else {
-        const error = rendered.error || 'unknown error';
-        Logger.warn(`[AutoComment] browser group=${groupId} failed: ${error}`);
-        if (error.includes('không có quyền xem group')) throw new Error(error);
-      }
+      // No headless-browser fallback: opening a fresh Chromium with the account's cookie on every run
+      // looks to Facebook like a new device logging in (and it bypassed the account's proxy).
+      if (posts.length > 0) return selectNewestGroupPosts(posts, limit);
 
       // Diagnostic — detect login page (tight check, không match incidental text trong HTML)
       const isLogin = /<form[^>]*action="[^"]*login\.php/i.test(html)
