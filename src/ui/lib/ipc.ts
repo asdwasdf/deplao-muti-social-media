@@ -47,6 +47,13 @@ export type { EmployeeCredentialsEvent, EmployeeResyncEvent, WorkspaceConnection
 export type { EmployeeBossUrlChangedPayload, RelayTunnelStatus };
 
 /** relay:probeBossAddress: probes the owner's machine address (DNS + GET /api/health, sends no token). */
+/** Auto Comment limits per Facebook account (mirror of services/facebook/autoCommentQuota). */
+export interface AutoCommentLimitsDto {
+  dailyLimit: number;
+  batchHours: number;
+  batchLimit: number;
+}
+
 export interface BossAddressProbeResponse {
   success: boolean;
   url?: string;
@@ -1251,6 +1258,18 @@ declare global {
           status?: { enabled: boolean; lastTickAt: number; lastError: string; nextTickAt: number; runningCount: number; runningJobIds: string[]; pendingCount: number; globalConcurrency: number };
           error?: string;
         }>;
+        getQuota:(params: { accountId: string }) => Promise<{
+          success: boolean;
+          quota?: {
+            limits: AutoCommentLimitsDto;
+            dayUsed: number; dayRemaining: number;
+            batchUsed: number; batchRemaining: number;
+            batchStart: number; batchEnd: number;
+            remaining: number;
+          };
+          error?: string;
+        }>;
+        setLimits:(params: { accountId: string; limits: Partial<AutoCommentLimitsDto> }) => Promise<{ success: boolean; limits?: AutoCommentLimitsDto; error?: string }>;
         checkAccountSession:(params: { accountId: string }) => Promise<{ success: boolean; state: 'verified' | 'cookie_missing' | 'expired' | 'unknown'; reason?: string; error?: string }>;
         fetchGroupPosts:(params: { accountId: string; groupId: string; limit: number; feedType?: 'relevant' | 'recent_activity' | 'new_posts' }) => Promise<{
           success: boolean;

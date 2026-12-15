@@ -906,6 +906,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getJobs:(params?: { configId?: string; accountId?: string; limit?: number }) => ipcRenderer.invoke('fb:autoComment:getJobs', params || {}),
     getJobLogs:(params: { jobId: string; limit?: number }) => ipcRenderer.invoke('fb:autoComment:getJobLogs', params),
     getWorkerStatus:() => ipcRenderer.invoke('fb:autoComment:getWorkerStatus'),
+    getQuota:(params: { accountId: string }) => ipcRenderer.invoke('fb:autoComment:getQuota', params),
+    setLimits:(params: { accountId: string; limits: { dailyLimit?: number; batchHours?: number; batchLimit?: number } }) => ipcRenderer.invoke('fb:autoComment:setLimits', params),
     checkAccountSession:(params: { accountId: string }) => ipcRenderer.invoke('fb:autoComment:checkAccountSession', params),
     fetchGroupPosts:(params: { accountId: string; groupId: string; limit: number; feedType?: 'relevant' | 'recent_activity' | 'new_posts' }) => ipcRenderer.invoke('fb:autoComment:fetchGroupPosts', params),
     // Browser debug

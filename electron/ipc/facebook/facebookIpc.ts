@@ -1674,6 +1674,24 @@ export function registerFacebookIpc(): void {
     }
   });
 
+  ipcMain.handle('fb:autoComment:getQuota', async (_event, { accountId }: { accountId: string }) => {
+    try {
+      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
+      return { success: true, quota: FacebookAutoCommentService.getInstance().getQuota(String(accountId || '')) };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  ipcMain.handle('fb:autoComment:setLimits', async (_event, { accountId, limits }: { accountId: string; limits: Record<string, number> }) => {
+    try {
+      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
+      return { success: true, limits: FacebookAutoCommentService.getInstance().setLimits(String(accountId || ''), limits || {}) };
+    } catch (err: any) {
+      return { success: false, error: err.message };
+    }
+  });
+
   ipcMain.handle('fb:autoComment:getWorkerStatus', async () => {
     try {
       const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
