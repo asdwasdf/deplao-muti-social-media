@@ -15,10 +15,10 @@ export function compareVersions(a: string, b: string): number {
 }
 
 /**
- * A service older than the app is replaced: immediately when idle, otherwise after its running jobs finish.
- * A service that is the same or newer than the app is left alone.
+ * Any version mismatch (service older OR newer than the app) replaces the service: immediately when idle,
+ * otherwise after its running jobs finish.
  */
 export function decideOnVersion(appVersion: string, serviceVersion: string, runningJobs: number): VersionDecision {
-  if (compareVersions(serviceVersion, appVersion) >= 0) return 'ok';
+  if (compareVersions(serviceVersion, appVersion) === 0) return 'ok';
   return runningJobs > 0 ? 'restart-when-idle' : 'restart-now';
 }

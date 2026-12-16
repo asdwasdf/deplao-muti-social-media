@@ -36,13 +36,20 @@ export interface ManagerDeps {
   pollIntervalMs?: number;
   startTimeoutMs?: number;
   healthTimeoutMs?: number;
+  /** Wait for the graceful stop before falling back to kill (default 8000). */
   killWaitMs?: number;
+  /** Wait for the process to die after kill (default 2000). */
+  postKillWaitMs?: number;
+  /** Fallback poll while a restart is pending (default 30000). */
+  idlePollMs?: number;
+  /** Upper bound of stop() (default 15000, above the stopCurrent worst case). */
+  stopBoundMs?: number;
 }
 
 interface Lock { pid: number; port: number; version?: string; startedAt?: number }
 interface Health { version: string; pid: number; startedAt: number; runningJobs: number }
 
-const STOP_BOUND_MS = 10_000;
+const STOP_BOUND_MS = 15_000;
 const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
 export class FbServiceManager extends EventEmitter {
@@ -57,7 +64,10 @@ export class FbServiceManager extends EventEmitter {
   private _client: ClientLike | null = null;
   private _pid: number | null = null;
   private unsub: (() => void) | null = null;
-  private inflight: Promise<ClientLike> | null = null;
+  private tail: Promise<unknown> = Promise.resolve();
+  private startP: Promise<ClientLike> | null = null;
+  private restartP: Promise<void> | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
   private creds: ControlCredentials | null = null;
   private idleChecking = false;
 
@@ -70,38 +80,49 @@ export class FbServiceManager extends EventEmitter {
 
   /** Concurrent callers share one in-flight start (the service's own single-instance check is not atomic). */
   ensureRunning(): Promise<FbServiceClient> {
-    if (this.inflight) return this.inflight as Promise<FbServiceClient>;
-    if (this._client && this._pid && this.deps.isPidAlive(this._pid)) return Promise.resolve(this._client as unknown as FbServiceClient);
-    return this.run(() => this.start(true)) as Promise<FbServiceClient>;
+    if (this.startP) return this.startP as Promise<FbServiceClient>;
+    if (!this.restartP && this._client && this._pid && this.deps.isPidAlive(this._pid)) {
+      return Promise.resolve(this._client as unknown as FbServiceClient);
+    }
+    const p: Promise<ClientLike> = this.enqueue(() => this.start(true)).finally(() => { if (this.startP === p) this.startP = null; });
+    this.startP = p;
+    return p as Promise<FbServiceClient>;
   }
 
-  async restart(): Promise<void> {
-    if (this.inflight) { try { await this.inflight; } catch { /* restarting anyway */ } }
-    await this.run(async () => {
+  /** Concurrent restarts coalesce into one stop + one spawn. */
+  restart(): Promise<void> {
+    if (this.restartP) return this.restartP;
+    const p: Promise<void> = this.enqueue(async () => {
       this.setStatus({ ...this._status, restartPending: false });
       await this.stopCurrent();
-      return this.start(false);
-    });
+      await this.start(false);
+    }).finally(() => { if (this.restartP === p) this.restartP = null; });
+    this.restartP = p;
+    return p;
   }
 
-  /** Bounded: never blocks an update install for longer than STOP_BOUND_MS. */
+  /** Bounded: never blocks an update install for longer than the bound. */
   async stop(): Promise<void> {
-    if (this.inflight) { try { await this.inflight; } catch { /* stopping anyway */ } }
+    const bound = this.deps.stopBoundMs ?? STOP_BOUND_MS;
     let timer: NodeJS.Timeout | undefined;
-    const bound = new Promise<void>(r => { timer = setTimeout(r, STOP_BOUND_MS); });
+    let boundWon = false;
+    const timeout = new Promise<void>(r => { timer = setTimeout(() => { boundWon = true; r(); }, bound); });
+    const work = this.enqueue(() => this.stopCurrent()).catch(e => Logger.warn(`[FbService] stop failed: ${e?.message || e}`));
     try {
-      await Promise.race([this.stopCurrent().catch(e => Logger.warn(`[FbService] stop failed: ${e?.message || e}`)), bound]);
+      await Promise.race([work, timeout]);
     } finally {
       clearTimeout(timer);
     }
+    if (boundWon) Logger.warn(`[FbService] stop did not finish within ${bound}ms; continuing (service may still be running)`);
     this.setStatus({ state: 'stopped' });
   }
 
   // ─── internals ───────────────────────────────────────────────────────────
 
-  private run(fn: () => Promise<ClientLike>): Promise<ClientLike> {
-    const p = fn().finally(() => { if (this.inflight === p) this.inflight = null; });
-    this.inflight = p;
+  /** Every start/restart/stop runs through this single chain, one at a time, in call order. */
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.tail.catch(() => undefined).then(fn);
+    this.tail = p;
     return p;
   }
 
@@ -139,6 +160,7 @@ export class FbServiceManager extends EventEmitter {
         try {
           health = await client.call<Health>('service.health', {}, this.deps.healthTimeoutMs ?? 3000);
         } catch (e: any) {
+          Logger.warn(`[FbService] health check of pid ${lock.pid} failed: ${e?.message || e}`);
           client.close();
           throw Object.assign(new Error(`FB Service (pid ${lock.pid}) is not responding`), { unresponsive: true });
         }
@@ -178,6 +200,19 @@ export class FbServiceManager extends EventEmitter {
       if (channel === 'autoComment' && this._status.restartPending) void this.restartIfIdle();
     });
     this.setStatus({ state: 'running', version: health.version, restartPending: restartPending || undefined });
+    this.stopIdlePoll();
+    if (restartPending) this.startIdlePoll();
+  }
+
+  /** Fallback for a missed final 'autoComment' event: poll health while a restart is pending. */
+  private startIdlePoll() {
+    this.idleTimer = setInterval(() => { void this.restartIfIdle(); }, this.deps.idlePollMs ?? 30_000);
+    this.idleTimer.unref?.();
+  }
+
+  private stopIdlePoll() {
+    if (this.idleTimer) clearInterval(this.idleTimer);
+    this.idleTimer = null;
   }
 
   private async restartIfIdle() {
@@ -205,6 +240,11 @@ export class FbServiceManager extends EventEmitter {
     let exitCode: number | null = null;
     child.on?.('exit', (code: number | null) => { exitCode = code ?? -1; });
     child.on?.('error', (err: any) => { Logger.error(`[FbService] spawn error: ${err?.message || err}`); exitCode = -1; });
+    // EPIPE when the child dies immediately must not crash the main process; the loop below fails the start cleanly.
+    child.stdin.on?.('error', (err: any) => {
+      Logger.error(`[FbService] stdin error: ${err?.message || err}`);
+      if (exitCode === null) exitCode = -1; // a real 'exit' event (e.g. code 3) overwrites this
+    });
     child.stdin.write(JSON.stringify({
       dataDir, key: creds.key.toString('base64'), token: creds.token, version: appVersion, browserExecutablePath,
     }) + '\n');
@@ -240,11 +280,14 @@ export class FbServiceManager extends EventEmitter {
     if (!client && lock && this.deps.isPidAlive(lock.pid)) client = this.makeClient(lock);
     this.unsub?.();
     this.unsub = null;
+    this.stopIdlePoll();
     if (pid !== null && this.deps.isPidAlive(pid)) {
       if (client) { try { await client.call('service.stop', {}, 3000); } catch { /* fall through to kill */ } }
-      if (!(await this.waitDead(pid))) {
+      if (!(await this.waitDead(pid, this.deps.killWaitMs ?? 8000))) {
+        Logger.warn(`[FbService] pid ${pid} did not stop gracefully, killing`);
         this.deps.kill(pid);
-        await this.waitDead(pid);
+        const dead = await this.waitDead(pid, this.deps.postKillWaitMs ?? 2000);
+        Logger.warn(`[FbService] pid ${pid} ${dead ? 'is dead' : 'is STILL ALIVE'} after kill`);
       }
     }
     client?.close();
@@ -252,8 +295,8 @@ export class FbServiceManager extends EventEmitter {
     this._pid = null;
   }
 
-  private async waitDead(pid: number): Promise<boolean> {
-    const deadline = this.deps.now() + (this.deps.killWaitMs ?? 3000);
+  private async waitDead(pid: number, ms: number): Promise<boolean> {
+    const deadline = this.deps.now() + ms;
     while (this.deps.isPidAlive(pid)) {
       if (this.deps.now() >= deadline) return false;
       await sleep(Math.min(50, this.deps.pollIntervalMs ?? 50));

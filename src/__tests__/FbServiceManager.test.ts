@@ -18,7 +18,8 @@ describe('decideOnVersion', () => {
     expect(decideOnVersion('1.2.0', '1.2.0', 3)).toBe('ok');
     expect(decideOnVersion('1.3.0', '1.2.0', 0)).toBe('restart-now');
     expect(decideOnVersion('1.3.0', '1.2.0', 2)).toBe('restart-when-idle');
-    expect(decideOnVersion('1.2.0', '1.3.0', 2)).toBe('ok');
+    expect(decideOnVersion('1.2.0', '1.3.0', 2)).toBe('restart-when-idle');
+    expect(decideOnVersion('1.2.0', '1.3.0', 0)).toBe('restart-now');
   });
 });
 
@@ -54,6 +55,7 @@ describe('FbServiceManager', () => {
   let killCalls: number[];
   let healthBy: Map<number, any>; // pid -> health result, or 'hang'
   let spawnExitCode: number | null;
+  let stdinFails: boolean;
 
   function writeLock(pid: number, version = '2.0.0') {
     fs.writeFileSync(path.join(dir, 'service.json'), JSON.stringify({ pid, port: 4000 + pid, version, startedAt: 1 }));
@@ -70,14 +72,19 @@ describe('FbServiceManager', () => {
       startTimeoutMs: 400,
       healthTimeoutMs: 40,
       killWaitMs: 40,
+      postKillWaitMs: 40,
+      idlePollMs: 30,
       spawn: ((_cmd: string, _args: string[], _opts: any) => {
         spawnCalls++;
         const pid = nextPid++;
         const child: any = new EventEmitter();
         child.pid = pid;
-        child.stdin = { written: '', write(s: string) { this.written += s; }, end() {} };
+        child.stdin = Object.assign(new EventEmitter(), { written: '', write(s: string) { this.written += s; }, end() {} });
+        if (stdinFails) setTimeout(() => child.stdin.emit('error', new Error('EPIPE')), 5);
         child.unref = () => {};
-        if (spawnExitCode !== null) {
+        if (stdinFails) {
+          // child died immediately: no lock, no exit event beyond the EPIPE
+        } else if (spawnExitCode !== null) {
           setTimeout(() => child.emit('exit', spawnExitCode), 10);
         } else {
           setTimeout(() => { alive.add(pid); healthBy.set(pid, { version: '2.0.0', pid, startedAt: 1, runningJobs: 0 }); writeLock(pid); }, 20);
@@ -113,6 +120,7 @@ describe('FbServiceManager', () => {
     killCalls = [];
     healthBy = new Map();
     spawnExitCode = null;
+    stdinFails = false;
   });
 
   it('spawns once when service.json has a dead pid', async () => {
@@ -185,13 +193,41 @@ describe('FbServiceManager', () => {
     expect(m.status().restartPending).toBeFalsy();
   });
 
-  it('ignores workspace switches (no spawn/kill)', async () => {
+  it('has no workspace dependency (source-level)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../../electron/fbservice/FbServiceManager.ts'), 'utf8');
+    expect(src).not.toMatch(/WorkspaceManager|workspace/i);
+  });
+
+  it('two concurrent restart() calls produce one stop and one spawn', async () => {
     const m = new FbServiceManager(makeDeps());
     await m.ensureRunning();
-    const wm = new EventEmitter(); // stand-in for WorkspaceManager: the manager must not depend on it
-    wm.emit('workspace-switched', {});
     expect(spawnCalls).toBe(1);
-    expect(killCalls).toEqual([]);
+    await Promise.all([m.restart(), m.restart()]);
+    expect(spawnCalls).toBe(2);
+    expect(killCalls).toEqual([]); // graceful stop, no kill, exactly one stop
+    expect(m.status().state).toBe('running');
+  });
+
+  it('polls health as a fallback and restarts when idle even without events', async () => {
+    writeLock(777, '1.0.0');
+    alive.add(777);
+    healthBy.set(777, { version: '1.0.0', pid: 777, startedAt: 1, runningJobs: 1 });
+    const m = new FbServiceManager(makeDeps());
+    await m.ensureRunning();
+    expect(m.status().restartPending).toBe(true);
+    await new Promise(r => setTimeout(r, 80));
+    expect(spawnCalls).toBe(0); // still busy
+    healthBy.set(777, { version: '1.0.0', pid: 777, startedAt: 1, runningJobs: 0 });
+    await new Promise(r => setTimeout(r, 300));
+    expect(spawnCalls).toBe(1);
+    expect(m.status().restartPending).toBeFalsy();
+  });
+
+  it('fails the start cleanly on a stdin EPIPE', async () => {
+    stdinFails = true;
+    const m = new FbServiceManager(makeDeps());
+    await expect(m.ensureRunning()).rejects.toThrow(/exited during startup/);
+    expect(m.status().state).toBe('stopped');
   });
 
   it('stop() asks the service to stop and reports stopped', async () => {
