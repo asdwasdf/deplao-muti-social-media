@@ -13,6 +13,7 @@
 
 import DatabaseService from '../database/DatabaseService';
 import FacebookService from './FacebookService';
+import AccountBrowserService from './AccountBrowserService';
 import { countGroupPostLinks, renderGroupFeed } from './BrowserDebugService';
 import { withBrowserCommenter, type BrowserCommenter } from './autoCommentBrowser';
 import { secureGet } from '../secure/SecureSettingsService';
@@ -813,7 +814,7 @@ export class FacebookAutoCommentService {
     };
     if (sortedPosts.length > 0) {
       try {
-        await withBrowserCommenter(config.account_id, postAll);
+        await withBrowserCommenter(AccountBrowserService.getInstance(), config.account_id, postAll);
       } catch (err: any) {
         result.success = false;
         result.errors.push(`Không mở được browser của tài khoản: ${err.message}`);
@@ -890,7 +891,7 @@ export class FacebookAutoCommentService {
 
       // The plain HTML carries only the first few server-rendered stories. Scroll the feed in the
       // account's own browser profile (its proxy and device, never a fresh cookie-injected browser).
-      const rendered = await renderGroupFeed(accountId, feedUrl, {
+      const rendered = await renderGroupFeed(AccountBrowserService.getInstance(), accountId, feedUrl, {
         maxScrolls: Math.min(30, Math.max(4, Math.ceil(limit / 2))),
         scrollDelayMs: 1500,
         stableScrolls: 3,

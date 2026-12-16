@@ -53,9 +53,9 @@ export interface RenderFeedOptions {
  * window or a headless run of that profile) and scrolls it, so posts past the first server-rendered
  * few get loaded. Collects page snapshots plus the feed's GraphQL pagination responses.
  */
-export async function renderGroupFeed(accountId: string, url: string, options: RenderFeedOptions = {}): Promise<RenderedFeedResult> {
+export async function renderGroupFeed(browser: AccountBrowserService, accountId: string, url: string, options: RenderFeedOptions = {}): Promise<RenderedFeedResult> {
   try {
-    return await AccountBrowserService.getInstance().withPage(accountId, async (page: any) => {
+    return await browser.withPage(accountId, async (page: any) => {
       const graphqlResponses: string[] = [];
       page.on('response', async (response: any) => {
         const body = response.request().postData() || '';

@@ -180,6 +180,6 @@ class PageCommenter implements BrowserCommenter {
 }
 
 /** Runs fn with a commenter on one page of the account's profile, for a whole job's posts. */
-export function withBrowserCommenter<T>(accountId: string, fn: (commenter: BrowserCommenter) => Promise<T>): Promise<T> {
-  return AccountBrowserService.getInstance().withPage(accountId, (page: any) => fn(new PageCommenter(page)));
+export function withBrowserCommenter<T>(browser: AccountBrowserService, accountId: string, fn: (commenter: BrowserCommenter) => Promise<T>): Promise<T> {
+  return browser.withPage(accountId, (page: any) => fn(new PageCommenter(page)));
 }

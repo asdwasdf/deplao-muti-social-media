@@ -119,7 +119,7 @@ export class AccountBrowserService {
   /** Per-account chain: launch, close and profile swap of one account never overlap (one Chromium per profile dir). */
   private locks = new Map<string, Promise<unknown>>();
 
-  private constructor(private deps: AccountBrowserDeps) {}
+  constructor(private deps: AccountBrowserDeps) {}
 
   static getInstance(): AccountBrowserService {
     if (!AccountBrowserService.instance) AccountBrowserService.instance = new AccountBrowserService(productionDeps());
@@ -127,7 +127,7 @@ export class AccountBrowserService {
   }
 
   static createForTest(deps: AccountBrowserDeps): AccountBrowserService {
-    return new AccountBrowserService(deps);
+    return createAccountBrowserService(deps);
   }
 
   private exclusive<T>(facebookId: string, fn: () => Promise<T>): Promise<T> {
@@ -362,6 +362,11 @@ function productionDeps(): AccountBrowserDeps {
     chromeMajor: () => getChromiumMajor(),
     executablePath: () => resolvePlaywrightBrowserPath(),
   };
+}
+
+/** Builds a browser service from explicit dependencies (the FB service uses its own profiles root and proxies). */
+export function createAccountBrowserService(deps: AccountBrowserDeps): AccountBrowserService {
+  return new AccountBrowserService(deps);
 }
 
 export default AccountBrowserService;

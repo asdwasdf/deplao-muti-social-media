@@ -6,18 +6,15 @@
 
 import { EventEmitter } from 'events';
 import { v4 as uuid } from 'uuid';
-import { resolvePlaywrightBrowserPath } from './FacebookUtils';
 import fs from 'fs';
 import path from 'path';
 import { resolveLoginProxy } from './browserLoginProxy';
 import AccountBrowserService, { launchOptions, proxyKeyOf, recordClientHintsFrom } from './AccountBrowserService';
-import { loginTempDir, profilesRoot, SESSION_MARKER } from './browserProfile/profilePaths';
+import { loginTempDir, SESSION_MARKER } from './browserProfile/profilePaths';
 import { readOrCreateDevice } from './browserProfile/device';
 import { removeDirQuiet } from './browserProfile/profileStore';
-import { getChromiumMajor } from './browserProfile/chromiumVersion';
 import { isLoginComplete, isVerificationUrl } from './browserLoginState';
 import Logger from '../../utils/Logger';
-import DatabaseService from '../database/DatabaseService';
 
 // Lazy require Playwright để không crash app khi chưa cài browser
 type PlaywrightModule = typeof import('playwright');
@@ -79,7 +76,28 @@ const POLL_INTERVAL_MS = 1500;
 const NAV_TIMEOUT_MS = 60_000;
 const MOBILE_LOGIN_URL = 'https://m.facebook.com/login/';
 
-class BrowserLoginService {
+export interface BrowserLoginDeps {
+  getProxyById(id: number): any | null;
+  browser: AccountBrowserService;
+  profilesRoot(): string;
+  executablePath(): string;
+  chromeMajor(): Promise<number>;
+}
+
+/** Deplao's wiring. Required lazily: it pulls in Electron / the DB, which unit tests and the FB service do not load. */
+function deplaoLoginDeps(): BrowserLoginDeps {
+  const { resolvePlaywrightBrowserPath } = require('./FacebookUtils');
+  const { getChromiumMajor } = require('./browserProfile/chromiumVersion');
+  return {
+    getProxyById: (id) => require('../database/DatabaseService').default.getInstance().getProxyById(id),
+    browser: AccountBrowserService.getInstance(),
+    profilesRoot: currentProfilesRoot,
+    executablePath: () => resolvePlaywrightBrowserPath(),
+    chromeMajor: () => getChromiumMajor(),
+  };
+}
+
+export class BrowserLoginService {
   private static instance: BrowserLoginService | null = null;
   private emitter = new EventEmitter();
   private queue: QueueItem[] = [];
@@ -89,12 +107,12 @@ class BrowserLoginService {
 
   static getInstance(): BrowserLoginService {
     if (!BrowserLoginService.instance) {
-      BrowserLoginService.instance = new BrowserLoginService();
+      BrowserLoginService.instance = new BrowserLoginService(deplaoLoginDeps());
     }
     return BrowserLoginService.instance;
   }
 
-  private constructor() {}
+  constructor(private deps: BrowserLoginDeps) {}
 
   /** Renderer gọi. Trả sessionId ngay; attempt chạy tuần tự qua queue. */
   async start(
@@ -166,18 +184,18 @@ class BrowserLoginService {
     try {
       attempt.onEvent({ kind: 'opening' });
       const playwright = await getPlaywright();
-      const browserPath = resolvePlaywrightBrowserPath();
+      const browserPath = this.deps.executablePath();
       Logger.log(`[BrowserLoginService] Launching Chromium: ${browserPath}`);
 
       // Resolve proxy (throws rather than silently using the real IP)
-      const proxyOpt = resolveLoginProxy(attempt.proxyId, (id) => DatabaseService.getInstance().getProxyById(id));
+      const proxyOpt = resolveLoginProxy(attempt.proxyId, (id) => this.deps.getProxyById(id));
       if (proxyOpt) this.currentProxyUrl = proxyOpt.server;
 
       // Log in on a fresh persistent profile that becomes the account's browser profile after success
-      const root = currentProfilesRoot();
+      const root = this.deps.profilesRoot();
       const tempDir = loginTempDir(root, attempt.sessionId);
       attempt.tempDir = tempDir;
-      const device = readOrCreateDevice(tempDir, await getChromiumMajor(), []);
+      const device = readOrCreateDevice(tempDir, await this.deps.chromeMajor(), []);
       const context = await playwright.chromium.launchPersistentContext(
         tempDir,
         launchOptions(device, proxyOpt, attempt.headless, browserPath, tempDir),
@@ -306,7 +324,7 @@ class BrowserLoginService {
       fs.writeFileSync(path.join(tempDir, SESSION_MARKER), String(Date.now()));
       if (attempt.context) await attempt.context.close().catch(() => {});
       attempt.context = null;
-      if (await AccountBrowserService.getInstance().adoptLoginProfile(facebookId, tempDir)) attempt.tempDir = null;
+      if (await this.deps.browser.adoptLoginProfile(facebookId, tempDir)) attempt.tempDir = null;
     } catch (err: any) {
       Logger.warn(`[BrowserLoginService] Could not keep the login profile: ${err.message}`);
     }
@@ -321,7 +339,7 @@ class BrowserLoginService {
     if (!tempDir || !context) return;
     try {
       fs.writeFileSync(path.join(tempDir, SESSION_MARKER), String(Date.now()));
-      await AccountBrowserService.getInstance().attachLoginWindow(facebookId, context as any, tempDir, proxyKey);
+      await this.deps.browser.attachLoginWindow(facebookId, context as any, tempDir, proxyKey);
       // Ownership moved: disposing this attempt must neither close the window nor delete its profile
       attempt.context = null;
       attempt.tempDir = null;
@@ -354,6 +372,7 @@ class BrowserLoginService {
 }
 
 function currentProfilesRoot(): string {
+  const { profilesRoot } = require('./browserProfile/profilePaths');
   const wm = require('../../utils/app/WorkspaceManager').default.getInstance();
   return profilesRoot(wm.resolveMediaPath(wm.getRuntimeWorkspace()));
 }
