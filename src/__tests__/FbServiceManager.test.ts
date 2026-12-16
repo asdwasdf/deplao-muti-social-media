@@ -169,20 +169,77 @@ describe('FbServiceManager', () => {
     expect(m.status().state).toBe('running');
   });
 
-  it('marks a live but unanswering service unresponsive; restart never kills the unverified pid but spawns', async () => {
+  const R13_MSG = 'FB Service không phản hồi. Hãy thoát Deplao hoặc khởi động lại máy rồi thử lại.';
+
+  it('marks a live but unanswering service unresponsive; restart over the unverified pid kills and spawns nothing when its identity is unknown', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, 'hang');
+    const identityCalls: number[] = [];
+    const m = new FbServiceManager(makeDeps({ isFbServiceProcess: async (pid: number) => { identityCalls.push(pid); return null; } }));
+    await expect(m.ensureRunning()).rejects.toMatchObject({ message: 'FB Service không phản hồi' });
+    expect(m.status().state).toBe('unresponsive');
+    expect(spawnCalls).toBe(0);
+    await expect(m.restart()).rejects.toMatchObject({ message: R13_MSG });
+    expect(identityCalls).toEqual([888]);
+    expect(killCalls).toEqual([]);
+    expect(forceKills).toEqual([]);
+    expect(alive.has(888)).toBe(true);
+    expect(spawnCalls).toBe(0);
+    expect(m.status()).toMatchObject({ state: 'unresponsive', error: R13_MSG });
+  });
+
+  it('restart over a hung unverified pid whose command line is not FB Service: no kill, no spawn', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, 'hang');
+    const m = new FbServiceManager(makeDeps({ isFbServiceProcess: async () => false }));
+    await expect(m.restart()).rejects.toMatchObject({ message: R13_MSG });
+    expect(killCalls).toEqual([]);
+    expect(forceKills).toEqual([]);
+    expect(spawnCalls).toBe(0);
+    expect(m.status()).toMatchObject({ state: 'unresponsive', error: R13_MSG });
+  });
+
+  it('restart without an identity checker never kills an unverified pid', async () => {
     writeLock(888);
     alive.add(888);
     healthBy.set(888, 'hang');
     const m = new FbServiceManager(makeDeps());
-    await expect(m.ensureRunning()).rejects.toMatchObject({ message: 'FB Service không phản hồi' });
-    expect(m.status().state).toBe('unresponsive');
-    expect(spawnCalls).toBe(0);
-    await m.restart();
-    expect(killCalls).toEqual([]);
+    await expect(m.restart()).rejects.toMatchObject({ message: R13_MSG });
     expect(forceKills).toEqual([]);
-    expect(alive.has(888)).toBe(true);
+    expect(spawnCalls).toBe(0);
+  });
+
+  it('restart over a hung unverified pid proven to be FB Service: SIGKILLs it, waits for death, then spawns', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, 'hang');
+    const order: string[] = [];
+    const base = makeDeps();
+    const m = new FbServiceManager(makeDeps({
+      isFbServiceProcess: async (pid: number) => { order.push(`identity:${pid}`); return true; },
+      kill: (pid: number, force?: boolean) => { order.push(`kill:${pid}:${force ? 'force' : 'term'}`); base.kill(pid, force); },
+      spawn: ((...a: any[]) => { order.push(`spawn:alive888=${alive.has(888)}`); return (base.spawn as any)(...a); }) as any,
+    }));
+    await m.restart();
+    expect(order).toEqual(['identity:888', 'kill:888:force', 'spawn:alive888=false']);
     expect(spawnCalls).toBe(1);
     expect(m.status().state).toBe('running');
+  });
+
+  it('restart: a proven FB Service pid that survives SIGKILL is left unresponsive, nothing spawned', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, 'hang');
+    const m = new FbServiceManager(makeDeps({
+      isFbServiceProcess: async () => true,
+      kill: (pid: number, force?: boolean) => { if (force) forceKills.push(pid); else killCalls.push(pid); }, // never dies
+    }));
+    await expect(m.restart()).rejects.toMatchObject({ message: R13_MSG });
+    expect(forceKills).toEqual([888]);
+    expect(spawnCalls).toBe(0);
+    expect(m.status()).toMatchObject({ state: 'unresponsive', error: R13_MSG });
   });
 
   it('a stale lock whose live (reused) pid refuses connections: spawns, never kills it', async () => {
@@ -200,20 +257,79 @@ describe('FbServiceManager', () => {
     expect(alive.has(888)).toBe(true);
   });
 
-  it('a lock pid that rejects the token (401) is unresponsive, not spawned over and not killed; restart takes over without killing', async () => {
+  it('a lock pid that rejects the token (401) is unresponsive, not spawned over and not killed; restart follows its identity', async () => {
     writeLock(888);
     alive.add(888);
     healthBy.set(888, '401');
-    const m = new FbServiceManager(makeDeps());
+    let identity: boolean | null = null;
+    const m = new FbServiceManager(makeDeps({ isFbServiceProcess: async () => identity }));
     await expect(m.ensureRunning()).rejects.toBeTruthy();
     expect(m.status().state).toBe('unresponsive');
     expect(m.status().error).toMatch(/từ chối/);
     expect(spawnCalls).toBe(0);
-    await m.restart();
+    await expect(m.restart()).rejects.toMatchObject({ message: R13_MSG });
     expect(killCalls).toEqual([]);
     expect(forceKills).toEqual([]);
+    expect(spawnCalls).toBe(0);
+    identity = true;
+    await m.restart();
+    expect(forceKills).toEqual([888]);
     expect(spawnCalls).toBe(1);
     expect(m.status().state).toBe('running');
+  });
+
+  it('a verified pid that died is forgotten: a reused pid in a later stale lock is never killed', async () => {
+    writeLock(777);
+    alive.add(777);
+    healthBy.set(777, { version: '2.0.0', pid: 777, startedAt: 1, runningJobs: 0 });
+    const m = new FbServiceManager(makeDeps({ monitorIntervalMs: 20 }));
+    await m.ensureRunning();
+    alive.delete(777); // our service died; the monitor sees it dead
+    await new Promise(r => setTimeout(r, 150));
+    expect(m.status().state).toBe('stopped');
+    // An unrelated process now has pid 777 and the stale service.json still names it
+    alive.add(777);
+    healthBy.set(777, 'hang');
+    await m.stop();
+    expect(killCalls).not.toContain(777);
+    expect(forceKills).not.toContain(777);
+    expect(alive.has(777)).toBe(true);
+  });
+
+  it('a spawned child that exits is forgotten (exit event)', async () => {
+    spawnExitCode = 3; // child 1000 exits at once; nothing healthy appears
+    const m = new FbServiceManager(makeDeps());
+    await expect(m.ensureRunning()).rejects.toBeTruthy();
+    writeLock(1000); // a later unrelated process reuses the child's pid
+    alive.add(1000);
+    healthBy.set(1000, 'hang');
+    await m.stop();
+    expect(killCalls).not.toContain(1000);
+    expect(forceKills).not.toContain(1000);
+  });
+
+  it('child exit 3 after a stale-lock spawn: attaches to the avoided pid once it answers health', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, 'refused'); // looks stale: spawn while avoiding 888
+    spawnExitCode = 3; // ... but 888 was our service still starting; it holds the instance lock
+    setTimeout(() => healthBy.set(888, { version: '2.0.0', pid: 888, startedAt: 1, runningJobs: 0 }), 40);
+    const m = new FbServiceManager(makeDeps());
+    await m.ensureRunning();
+    expect(spawnCalls).toBe(1);
+    expect(m.status().state).toBe('running');
+    expect(killCalls).toEqual([]);
+  });
+
+  it('child exit 3 with nothing healthy holding the lock: unresponsive, not stopped, no respawn', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, 'refused');
+    spawnExitCode = 3;
+    const m = new FbServiceManager(makeDeps());
+    await expect(m.ensureRunning()).rejects.toMatchObject({ message: 'FB Service không phản hồi' });
+    expect(m.status()).toMatchObject({ state: 'unresponsive', error: 'FB Service không phản hồi' });
+    expect(spawnCalls).toBe(1);
   });
 
   it('stop escalates SIGTERM -> SIGKILL for a verified service that hangs and ignores SIGTERM', async () => {

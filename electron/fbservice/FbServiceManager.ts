@@ -6,6 +6,7 @@ import { serviceDataPaths } from '../../src/fbservice/core/paths';
 import { loadOrCreateCredentials, Crypt, ControlCredentials } from './credentials';
 import { FbServiceClient, FbServiceChannel } from './FbServiceClient';
 import { decideOnVersion } from './versionPolicy';
+import { isFbServiceProcess } from './processIdentity';
 
 export type FbServiceStatus = {
   state: 'starting' | 'running' | 'stopped' | 'unresponsive';
@@ -24,6 +25,8 @@ interface ClientLike {
 
 /** Shown in the FB Service screen (status.error) and returned by the IPC layer. */
 export const FB_SERVICE_NOT_RESPONDING_MESSAGE = 'FB Service không phản hồi';
+/** Restart found a hung service it may not kill (not proven to be FB Service, or it survived SIGKILL). */
+export const FB_SERVICE_HUNG_MESSAGE = 'FB Service không phản hồi. Hãy thoát Deplao hoặc khởi động lại máy rồi thử lại.';
 
 export interface ManagerDeps {
   dataDir: string;
@@ -33,8 +36,13 @@ export interface ManagerDeps {
   browserExecutablePath: string;
   spawn: (cmd: string, args: string[], opts: any) => any;
   isPidAlive: (pid: number) => boolean;
-  /** `force`: SIGKILL on POSIX. On Windows both are TerminateProcess. Only ever called for a verified PID. */
+  /**
+   * `force`: SIGKILL on POSIX. On Windows both are TerminateProcess. Only ever called for a verified PID, or (restart only)
+   * for a hung PID whose command line proves it is the FB Service.
+   */
   kill: (pid: number, force?: boolean) => void;
+  /** Command-line identity of a PID: true = Deplao FB Service, false = something else, null = cannot tell. Absent = null. */
+  isFbServiceProcess?: (pid: number) => Promise<boolean | null>;
   crypt: Crypt;
   clientFactory: (baseUrl: string, token: string) => ClientLike;
   now: () => number;
@@ -163,14 +171,16 @@ export class FbServiceManager extends EventEmitter {
   }
 
   /**
-   * `takeOver` (explicit restart only): a live lock PID that cannot be verified (hung or rejecting our token) is left alone
-   * and a new service is spawned; it takes the lock over itself (its own health probe fails too). Never killed.
+   * `takeOver` (explicit restart only): a live lock PID that cannot be verified (hung or rejecting our token) still holds
+   * the service's OS instance lock, so a new service could not start beside it. It is force-killed only when its command
+   * line proves it is the FB Service; otherwise nothing is killed or spawned and the status stays unresponsive.
    */
   private async start(allowVersionRestart: boolean, takeOver = false): Promise<ClientLike> {
     this.setStatus({ state: 'starting' });
     try {
       this.credentials();
       const lock = this.readLock();
+      if (lock && !this.deps.isPidAlive(lock.pid)) this.forget(lock.pid);
       if (lock && this.deps.isPidAlive(lock.pid)) {
         const client = this.makeClient(lock);
         let health: Health;
@@ -185,10 +195,7 @@ export class FbServiceManager extends EventEmitter {
             return await this.spawnAndAttach(allowVersionRestart, lock.pid);
           }
           Logger.warn(`[FbService] health check of pid ${lock.pid} failed (${kind || 'error'}): ${e?.message || e}`);
-          if (takeOver && !this.verified.has(lock.pid)) {
-            Logger.warn(`[FbService] pid ${lock.pid} is not verified; starting a new service without touching it`);
-            return await this.spawnAndAttach(allowVersionRestart, lock.pid);
-          }
+          if (takeOver && !this.verified.has(lock.pid)) return await this.replaceUnverified(lock.pid, allowVersionRestart);
           const msg = kind === 'unauthorized'
             ? 'Một tiến trình khác đang giữ FB Service và từ chối kết nối của Deplao. Hãy thử Khởi động lại.'
             : FB_SERVICE_NOT_RESPONDING_MESSAGE;
@@ -202,6 +209,28 @@ export class FbServiceManager extends EventEmitter {
       else this.setStatus({ state: 'stopped', error: e?.message || String(e) });
       throw e;
     }
+  }
+
+  /** Restart over a live, unverified, unanswering lock PID: kill it only if it is provably the FB Service. */
+  private async replaceUnverified(pid: number, allowVersionRestart: boolean): Promise<ClientLike> {
+    let identity: boolean | null = null;
+    try { identity = this.deps.isFbServiceProcess ? await this.deps.isFbServiceProcess(pid) : null; } catch { identity = null; }
+    if (identity !== true) {
+      Logger.warn(`[FbService] pid ${pid} does not answer and is not proven to be FB Service (${identity === false ? 'other process' : 'unknown'}); leaving it alone`);
+      throw Object.assign(new Error(FB_SERVICE_HUNG_MESSAGE), { unresponsive: true });
+    }
+    Logger.warn(`[FbService] pid ${pid} is FB Service but does not answer; killing it before restarting`);
+    this.deps.kill(pid, true);
+    if (!(await this.waitDead(pid, (this.deps.postKillWaitMs ?? 1500) * 2))) {
+      Logger.warn(`[FbService] pid ${pid} is STILL ALIVE after kill; not starting another service`);
+      throw Object.assign(new Error(FB_SERVICE_HUNG_MESSAGE), { unresponsive: true });
+    }
+    return this.spawnAndAttach(allowVersionRestart, pid);
+  }
+
+  /** A PID seen dead may be reused by any process: it is no longer ours to kill. */
+  private forget(pid: number | null | undefined) {
+    if (typeof pid === 'number') this.verified.delete(pid);
   }
 
   /** Records the PID that an authenticated health reported; the lock is trusted only through it. */
@@ -278,6 +307,7 @@ export class FbServiceManager extends EventEmitter {
       const pid = this._pid;
       if (pid === null || !this.deps.isPidAlive(pid)) {
         Logger.warn(`[FbService] attached service (pid ${pid}) is gone`);
+        this.forget(pid);
         this.stopMonitor();
         this.unsub?.();
         this.unsub = null;
@@ -328,9 +358,10 @@ export class FbServiceManager extends EventEmitter {
       stdio: ['pipe', 'ignore', 'ignore'],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     });
-    if (typeof child.pid === 'number') this.verified.add(child.pid);
+    const childPid: number | undefined = typeof child.pid === 'number' ? child.pid : undefined;
+    if (childPid !== undefined) this.verified.add(childPid);
     let exitCode: number | null = null;
-    child.on?.('exit', (code: number | null) => { exitCode = code ?? -1; });
+    child.on?.('exit', (code: number | null) => { exitCode = code ?? -1; this.forget(childPid); });
     child.on?.('error', (err: any) => { Logger.error(`[FbService] spawn error: ${err?.message || err}`); exitCode = -1; });
     // EPIPE when the child dies immediately must not crash the main process; the loop below fails the start cleanly.
     child.stdin.on?.('error', (err: any) => {
@@ -345,11 +376,12 @@ export class FbServiceManager extends EventEmitter {
 
     const deadline = this.deps.now() + (this.deps.startTimeoutMs ?? 15_000);
     const poll = this.deps.pollIntervalMs ?? 200;
-    // Exit code 3 = another healthy instance already runs: keep polling and attach to it.
+    // Exit code 3 = another instance holds the service's instance lock: keep polling and attach to it once it answers,
+    // even if it is the PID we meant to avoid (it recovered, or was still starting).
     while (this.deps.now() < deadline) {
       if (exitCode !== null && exitCode !== 3) throw new Error(`FB Service exited during startup (code ${exitCode})`);
       const lock = this.readLock();
-      if (lock && lock.pid !== avoidPid && this.deps.isPidAlive(lock.pid)) {
+      if (lock && (lock.pid !== avoidPid || exitCode === 3) && this.deps.isPidAlive(lock.pid)) {
         const client = this.makeClient(lock);
         try {
           const health = await client.call<Health>('service.health', {}, this.deps.healthTimeoutMs ?? 3000);
@@ -361,6 +393,8 @@ export class FbServiceManager extends EventEmitter {
       }
       await sleep(poll);
     }
+    // Someone holds the instance lock but never answered: a hung instance, never a reason to spawn again
+    if (exitCode === 3) throw Object.assign(new Error(FB_SERVICE_NOT_RESPONDING_MESSAGE), { unresponsive: true });
     throw new Error('FB Service did not become healthy in time');
   }
 
@@ -406,6 +440,7 @@ export class FbServiceManager extends EventEmitter {
       if (this.deps.now() >= deadline) return false;
       await sleep(Math.min(50, this.deps.pollIntervalMs ?? 50));
     }
+    this.forget(pid);
     return true;
   }
 }
@@ -428,6 +463,8 @@ function productionDeps(): ManagerDeps {
     spawn,
     isPidAlive: (pid: number) => { try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; } },
     kill: (pid: number, force?: boolean) => { try { process.kill(pid, force ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ } },
+    // Packaged: dist-electron/src/fbservice/main.js; dev (ts-node): src/fbservice/main.ts
+    isFbServiceProcess: (pid: number) => isFbServiceProcess(pid, { execPath: process.execPath, entryMarker: 'fbservice/main' }),
     crypt: {
       available: () => safeStorage.isEncryptionAvailable(),
       encrypt: (s: string) => safeStorage.encryptString(s),
