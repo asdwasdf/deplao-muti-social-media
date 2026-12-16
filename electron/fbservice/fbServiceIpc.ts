@@ -1,5 +1,5 @@
 import { FbServiceError } from './FbServiceClient';
-import { FbServiceManager } from './FbServiceManager';
+import { FbServiceManager, FB_SERVICE_NOT_RESPONDING_MESSAGE } from './FbServiceManager';
 
 /** runNow waits for the job (service polls up to 30 min); fetchGroupPosts opens a browser and scrapes. */
 export const RUN_NOW_TIMEOUT_MS = 35 * 60_000;
@@ -28,6 +28,7 @@ export interface FbServiceIpcDeps {
 }
 
 function failure(err: any, extra: Record<string, any> = {}) {
+  if (err instanceof FbServiceError && err.kind === 'timeout') return { success: false, ...extra, error: FB_SERVICE_NOT_RESPONDING_MESSAGE };
   const down = !(err instanceof FbServiceError) || err.kind === 'unreachable';
   return { success: false, ...extra, error: down ? FB_SERVICE_DOWN_MESSAGE : (err?.message || String(err)) };
 }
@@ -40,8 +41,8 @@ async function viaService(
   let client: ClientLike;
   try {
     client = await manager.ensureRunning();
-  } catch {
-    return { success: false, ...extra, error: FB_SERVICE_DOWN_MESSAGE };
+  } catch (err: any) {
+    return { success: false, ...extra, error: err?.unresponsive ? FB_SERVICE_NOT_RESPONDING_MESSAGE : FB_SERVICE_DOWN_MESSAGE };
   }
   try {
     return map(await (timeoutMs === undefined ? client.call(method, params) : client.call(method, params, timeoutMs)));

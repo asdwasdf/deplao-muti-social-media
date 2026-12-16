@@ -53,6 +53,9 @@ describe('FbServiceManager', () => {
   let nextPid: number;
   let spawnCalls: number;
   let killCalls: number[];
+  let forceKills: number[];
+  let ignoresTerm: Set<number>;
+  let closed: number[]; // pids whose client was closed
   let healthBy: Map<number, any>; // pid -> health result, or 'hang'
   let spawnExitCode: number | null;
   let stdinFails: boolean;
@@ -92,19 +95,24 @@ describe('FbServiceManager', () => {
         return child;
       }) as any,
       isPidAlive: (pid: number) => alive.has(pid),
-      kill: (pid: number) => { killCalls.push(pid); alive.delete(pid); },
+      kill: (pid: number, force?: boolean) => {
+        if (force) forceKills.push(pid); else killCalls.push(pid);
+        if (force || !ignoresTerm.has(pid)) alive.delete(pid);
+      },
       crypt: { available: () => false, encrypt: (s: string) => Buffer.from(s), decrypt: (b: Buffer) => b.toString() },
       clientFactory: (baseUrl: string) => {
         const pid = Number(baseUrl.split(':').pop()) - 4000;
         return {
           call: async (method: string) => {
             const h = healthBy.get(pid);
+            if (h === 'refused') throw new FbServiceError('unreachable', 'ECONNREFUSED');
+            if (h === '401') throw new FbServiceError('unauthorized', 'FB Service rejected the token');
             if (method === 'service.stop' && h !== 'hang') { alive.delete(pid); return { ok: true }; }
             if (!alive.has(pid) || h === 'hang' || !h) { await new Promise(r => setTimeout(r, 60)); throw new FbServiceError('timeout', 'hang'); }
             return h;
           },
           subscribe: () => () => {},
-          close: () => {},
+          close: () => { closed.push(pid); },
         } as any;
       },
       now: () => Date.now(),
@@ -118,6 +126,9 @@ describe('FbServiceManager', () => {
     nextPid = 1000;
     spawnCalls = 0;
     killCalls = [];
+    forceKills = [];
+    ignoresTerm = new Set();
+    closed = [];
     healthBy = new Map();
     spawnExitCode = null;
     stdinFails = false;
@@ -158,18 +169,125 @@ describe('FbServiceManager', () => {
     expect(m.status().state).toBe('running');
   });
 
-  it('marks a live but unanswering service unresponsive; restart kills then spawns', async () => {
+  it('marks a live but unanswering service unresponsive; restart never kills the unverified pid but spawns', async () => {
     writeLock(888);
     alive.add(888);
     healthBy.set(888, 'hang');
     const m = new FbServiceManager(makeDeps());
-    await expect(m.ensureRunning()).rejects.toBeTruthy();
+    await expect(m.ensureRunning()).rejects.toMatchObject({ message: 'FB Service không phản hồi' });
     expect(m.status().state).toBe('unresponsive');
     expect(spawnCalls).toBe(0);
     await m.restart();
-    expect(killCalls).toContain(888);
+    expect(killCalls).toEqual([]);
+    expect(forceKills).toEqual([]);
+    expect(alive.has(888)).toBe(true);
     expect(spawnCalls).toBe(1);
     expect(m.status().state).toBe('running');
+  });
+
+  it('a stale lock whose live (reused) pid refuses connections: spawns, never kills it', async () => {
+    writeLock(888);
+    alive.add(888); // some unrelated process got the pid
+    healthBy.set(888, 'refused');
+    const m = new FbServiceManager(makeDeps());
+    await m.ensureRunning();
+    expect(spawnCalls).toBe(1);
+    expect(m.status().state).toBe('running');
+    await m.restart();
+    await m.stop();
+    expect(killCalls).not.toContain(888);
+    expect(forceKills).not.toContain(888);
+    expect(alive.has(888)).toBe(true);
+  });
+
+  it('a lock pid that rejects the token (401) is unresponsive, not spawned over and not killed; restart takes over without killing', async () => {
+    writeLock(888);
+    alive.add(888);
+    healthBy.set(888, '401');
+    const m = new FbServiceManager(makeDeps());
+    await expect(m.ensureRunning()).rejects.toBeTruthy();
+    expect(m.status().state).toBe('unresponsive');
+    expect(m.status().error).toMatch(/từ chối/);
+    expect(spawnCalls).toBe(0);
+    await m.restart();
+    expect(killCalls).toEqual([]);
+    expect(forceKills).toEqual([]);
+    expect(spawnCalls).toBe(1);
+    expect(m.status().state).toBe('running');
+  });
+
+  it('stop escalates SIGTERM -> SIGKILL for a verified service that hangs and ignores SIGTERM', async () => {
+    writeLock(777);
+    alive.add(777);
+    healthBy.set(777, { version: '2.0.0', pid: 777, startedAt: 1, runningJobs: 0 });
+    const m = new FbServiceManager(makeDeps());
+    await m.ensureRunning();
+    healthBy.set(777, 'hang');
+    ignoresTerm.add(777);
+    await m.stop();
+    expect(killCalls).toEqual([777]);
+    expect(forceKills).toEqual([777]);
+    expect(alive.has(777)).toBe(false);
+    expect(m.status().state).toBe('stopped');
+  });
+
+  it('monitor: a hung service turns unresponsive, recovers to running, and a dead one shows stopped', async () => {
+    writeLock(777);
+    alive.add(777);
+    const healthy = { version: '2.0.0', pid: 777, startedAt: 1, runningJobs: 0 };
+    healthBy.set(777, healthy);
+    const m = new FbServiceManager(makeDeps({ monitorIntervalMs: 20 }));
+    await m.ensureRunning();
+    expect(m.status().state).toBe('running');
+    healthBy.set(777, 'hang');
+    await new Promise(r => setTimeout(r, 150));
+    expect(m.status().state).toBe('unresponsive');
+    expect(m.status().error).toBe('FB Service không phản hồi');
+    healthBy.set(777, healthy);
+    await new Promise(r => setTimeout(r, 150));
+    expect(m.status().state).toBe('running');
+    alive.delete(777);
+    await new Promise(r => setTimeout(r, 150));
+    expect(m.status().state).toBe('stopped');
+    expect(closed).toContain(777);
+    await m.stop();
+  });
+
+  it('monitor: a socket disconnect triggers an immediate health check', async () => {
+    writeLock(777);
+    alive.add(777);
+    healthBy.set(777, { version: '2.0.0', pid: 777, startedAt: 1, runningJobs: 0 });
+    let conn: ((c: boolean) => void) | null = null;
+    const m = new FbServiceManager(makeDeps({
+      monitorIntervalMs: 60_000,
+      clientFactory: ((baseUrl: string) => ({
+        ...(makeDeps().clientFactory(baseUrl, 't') as any),
+        onConnectionChange: (cb: any) => { conn = cb; return () => { conn = null; }; },
+      })) as any,
+    }));
+    await m.ensureRunning();
+    alive.delete(777); // crashed
+    conn!(false);
+    await new Promise(r => setTimeout(r, 100));
+    expect(m.status().state).toBe('stopped');
+  });
+
+  it('re-attaching closes the previous client', async () => {
+    writeLock(777);
+    alive.add(777);
+    const healthy = { version: '2.0.0', pid: 777, startedAt: 1, runningJobs: 0 };
+    healthBy.set(777, healthy);
+    const m = new FbServiceManager(makeDeps({ monitorIntervalMs: 20 }));
+    const first = await m.ensureRunning();
+    healthBy.set(777, 'hang');
+    await new Promise(r => setTimeout(r, 150));
+    expect(m.status().state).toBe('unresponsive');
+    healthBy.set(777, healthy);
+    // While unresponsive, ensureRunning re-checks instead of handing out the stale client
+    const second = await m.ensureRunning();
+    expect(second).not.toBe(first);
+    expect(closed).toContain(777);
+    await m.stop();
   });
 
   it('restart-when-idle: restarts once runningJobs reaches 0', async () => {

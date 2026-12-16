@@ -1,14 +1,18 @@
 import { registerAutoCommentServiceIpc, registerFbServiceIpc } from '../../electron/fbservice/fbServiceIpc';
 import { FbServiceError } from '../../electron/fbservice/FbServiceClient';
 
-function setup(callImpl?: (m: string, p: any) => any, ensureFails = false) {
+function setup(callImpl?: (m: string, p: any) => any, ensureFails: boolean | 'unresponsive' = false) {
   const handlers = new Map<string, (...a: any[]) => any>();
   const ipcMain = { handle: (c: string, h: any) => handlers.set(c, h) };
   const calls: Array<[string, any]> = [];
   const client = { call: jest.fn(async (m: string, p?: any) => { calls.push([m, p]); return callImpl ? callImpl(m, p) : {}; }) };
   const listeners: Record<string, Function> = {};
   const manager: any = {
-    ensureRunning: async () => { if (ensureFails) throw new Error('spawn failed'); return client; },
+    ensureRunning: async () => {
+      if (ensureFails === 'unresponsive') throw Object.assign(new Error('x'), { unresponsive: true });
+      if (ensureFails) throw new Error('spawn failed');
+      return client;
+    },
     status: () => ({ state: 'running' }), stop: async () => {}, restart: async () => {},
     on: (e: string, cb: Function) => { listeners[e] = cb; },
   };
@@ -74,4 +78,11 @@ test('long-running calls get long timeouts (runNow 35 min, fetchGroupPosts 5 min
   await handlers.get('fb:autoComment:fetchGroupPosts')!({}, { accountId: 'a', groupId: 'g', limit: 5 });
   expect(client.call).toHaveBeenCalledWith('autoComment.runNow', { configId: 'c' }, 35 * 60_000);
   expect(client.call).toHaveBeenCalledWith('autoComment.fetchGroupPosts', { accountId: 'a', groupId: 'g', limit: 5 }, 5 * 60_000);
+});
+
+test('a hung service answers in Vietnamese, never with the raw timeout text', async () => {
+  const slow = setup(() => { throw new FbServiceError('timeout', 'FB Service accounts.list timed out after 30000ms'); });
+  expect(await slow.handlers.get('fbService:accounts:list')!({})).toEqual({ success: false, error: 'FB Service không phản hồi' });
+  const hung = setup(undefined, 'unresponsive');
+  expect(await hung.handlers.get('fb:autoComment:getConfigs')!({})).toEqual({ success: false, configs: [], error: 'FB Service không phản hồi' });
 });

@@ -16,6 +16,7 @@ const CHANNELS: FbServiceChannel[] = ['autoComment', 'login', 'status'];
 export class FbServiceClient {
   private socket: Socket | null = null;
   private listeners = new Set<(channel: FbServiceChannel, payload: any) => void>();
+  private connListeners = new Set<(connected: boolean) => void>();
 
   constructor(private baseUrl: string, private token: string) {}
 
@@ -48,13 +49,24 @@ export class FbServiceClient {
     if (!this.socket) {
       const socket = io(this.baseUrl, { auth: { token: this.token }, transports: ['websocket'], reconnection: true });
       for (const ch of CHANNELS) socket.on(ch, (payload: any) => this.listeners.forEach(l => { try { l(ch, payload); } catch { /* listener errors never break the socket */ } }));
+      const conn = (connected: boolean) => () => this.connListeners.forEach(l => { try { l(connected); } catch { /* ignore */ } });
+      socket.on('connect', conn(true));
+      socket.on('disconnect', conn(false));
+      socket.on('connect_error', conn(false));
       this.socket = socket;
     }
     return () => { this.listeners.delete(onEvent); };
   }
 
+  /** Connection changes of the event stream (only once subscribe() has opened it). */
+  onConnectionChange(cb: (connected: boolean) => void): () => void {
+    this.connListeners.add(cb);
+    return () => { this.connListeners.delete(cb); };
+  }
+
   close(): void {
     this.listeners.clear();
+    this.connListeners.clear();
     this.socket?.close();
     this.socket = null;
   }
