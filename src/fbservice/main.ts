@@ -6,6 +6,8 @@ import { serviceDataPaths, type ServiceDataPaths } from './core/paths';
 import { createSecretBox } from './core/SecretBox';
 
 export const EXIT_ALREADY_RUNNING = 3;
+/** Whole graceful shutdown, kept under Deplao's 8 s window before it escalates. */
+const SHUTDOWN_BOUND_MS = 7000;
 
 interface LockInfo { pid: number; port: number; version: string; startedAt: number }
 
@@ -112,22 +114,51 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
   const { createApiServer } = await import('./http/ApiServer');
 
   let stopping = false;
+  let exited = false;
   let app: ReturnType<typeof createServiceApp> | null = null;
   let api: ReturnType<typeof createApiServer> | null = null;
-  const sigTerm = () => { void shutdown('SIGTERM'); };
-  const sigInt = () => { void shutdown('SIGINT'); };
+  // Only our own lock: a service that already took over (stale-lock path) keeps its file
+  const removeOwnLock = () => {
+    try { if (readLock(paths.lock)?.pid === process.pid) fs.rmSync(paths.lock, { force: true }); } catch { /* ignore */ }
+  };
+  const exitNow = (code: number) => {
+    if (exited) return;
+    exited = true;
+    process.exit(code);
+  };
+  // A second signal while already stopping means "now": Deplao escalates when the graceful stop takes too long
+  const onSignal = (reason: string) => {
+    if (stopping) {
+      slog(`[FbService] ${reason} while stopping, exiting now`);
+      removeOwnLock();
+      exitNow(0);
+      return;
+    }
+    void shutdown(reason);
+  };
+  const sigTerm = () => onSignal('SIGTERM');
+  const sigInt = () => onSignal('SIGINT');
   const onUncaught = (e: unknown) => slog('[FbService] uncaughtException', e);
   const onRejection = (e: unknown) => slog('[FbService] unhandledRejection', e);
   const shutdown = async (reason: string) => {
     if (stopping) return;
     stopping = true;
     slog(`[FbService] stopping (${reason})`);
-    try { await api?.close(); } catch { /* ignore */ }
-    try { await app?.stop(); } catch (e) { slog('[FbService] stop error', e); }
+    // Worker first (stops scheduling and cancels jobs synchronously at its start), server close alongside it:
+    // a long in-flight RPC must never keep the worker alive. Both are bounded, the whole shutdown too.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.allSettled([
+        (async () => { try { await app?.stop(); } catch (e) { slog('[FbService] stop error', e); } })(),
+        (async () => { try { await api?.close(); } catch { /* ignore */ } })(),
+      ]),
+      new Promise<void>((r) => { timer = setTimeout(() => { slog('[FbService] shutdown bound reached'); r(); }, SHUTDOWN_BOUND_MS); }),
+    ]);
+    if (timer) clearTimeout(timer);
     // Last thing before exit, so a startup still in flight cannot recreate it (it checks `stopping`)
-    try { fs.rmSync(paths.lock, { force: true }); } catch { /* ignore */ }
+    removeOwnLock();
     await log.close();
-    process.exit(0);
+    exitNow(0);
   };
 
   process.on('SIGTERM', sigTerm);

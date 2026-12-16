@@ -39,7 +39,10 @@ function readBody(req: http.IncomingMessage): Promise<string> {
 }
 
 /** Token-guarded RPC (POST /v1/call/:method) plus Socket.IO event stream, bound to 127.0.0.1 only. */
-export function createApiServer(app: ServiceApp, opts: { token: string }): { listen(): Promise<number>; close(): Promise<void> } {
+/** In-flight requests get this long after close() before their connections are cut. */
+const CLOSE_GRACE_MS = 1000;
+
+export function createApiServer(app: ServiceApp, opts: { token: string }): { listen(): Promise<number>; close(graceMs?: number): Promise<void> } {
   const server = http.createServer(async (req, res) => {
     try {
       if (!tokenMatches(bearer(req), opts.token)) return send(res, 401, { ok: false, error: 'unauthorized' });
@@ -84,11 +87,16 @@ export function createApiServer(app: ServiceApp, opts: { token: string }): { lis
         });
       });
     },
-    async close() {
+    /** Bounded: stops listening at once, then cuts connections still busy (a long RPC such as runNow) after `graceMs`. */
+    async close(graceMs = CLOSE_GRACE_MS) {
       for (const [name, fn] of listeners) app.events.off(name, fn);
+      let timer: NodeJS.Timeout | undefined;
       await new Promise<void>((resolve) => {
-        io.close(() => resolve()); // also closes the http server
+        io.close(() => resolve()); // also closes the http server, which waits for open connections
+        server.closeIdleConnections?.();
+        timer = setTimeout(() => server.closeAllConnections?.(), graceMs);
       });
+      if (timer) clearTimeout(timer);
     },
   };
 }

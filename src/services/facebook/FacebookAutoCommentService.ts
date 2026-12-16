@@ -147,6 +147,8 @@ export class FacebookAutoCommentService {
   private workerEnabled: boolean = false;
   private lastTickAt: number = 0;
   private lastTickError: string = '';
+  /** Set by shutdown(): the host is going away, nothing may start or post any more. */
+  private shuttingDown = false;
 
   /** Max parallel jobs across all accounts. */
   private readonly GLOBAL_CONCURRENCY = 3;
@@ -176,7 +178,7 @@ export class FacebookAutoCommentService {
   // ─── Worker (scheduler) ────────────────────────────────────────────────────
 
   start(): void {
-    if (this.workerEnabled) return;
+    if (this.workerEnabled || this.shuttingDown) return;
     if (!this.recovered) {
       this.recovered = true;
       recoverInterruptedAutoCommentJobs(this.db, this.now());
@@ -198,6 +200,25 @@ export class FacebookAutoCommentService {
     this.workerEnabled = false;
     Logger.log('[FacebookAutoCommentService] Worker stopped');
     if (wasRunning) this.safeEmit({ type: 'worker', running: false });
+  }
+
+  /**
+   * Host shutdown: stop scheduling for good, cancel pending jobs, signal running ones (they stop at the next
+   * group/post boundary), then wait at most `waitMs` for them to settle. New jobs are refused from here on.
+   */
+  async shutdown(waitMs = 4000): Promise<void> {
+    this.shuttingDown = true;
+    this.stop();
+    for (const id of this.pendingJobIds) this.cancelFlags.set(id, true);
+    for (const id of this.activeJobByAccount.values()) this.cancelFlags.set(id, true);
+    const locks = [...this.accountLocks.values()];
+    if (locks.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(locks),
+      new Promise<void>((r) => { timer = setTimeout(r, waitMs); }),
+    ]);
+    if (timer) clearTimeout(timer);
   }
 
   /**
@@ -302,6 +323,7 @@ export class FacebookAutoCommentService {
    * Returns the jobId immediately so the caller can navigate / poll.
    */
   async enqueueJob(configId: string, trigger: 'manual' | 'scheduled'): Promise<string> {
+    if (this.shuttingDown) throw new Error('FB Service đang dừng');
     const config = this.getConfig(configId);
     if (!config) throw new Error(`Config not found: ${configId}`);
     if (!config.account_id) {
@@ -348,6 +370,14 @@ export class FacebookAutoCommentService {
 
   private async executeJob(jobId: string, config: AutoCommentConfig): Promise<void> {
     this.pendingJobIds.delete(jobId);
+    // Cancelled while it waited for the account lock (cancelJob / shutdown): never start it.
+    if (this.cancelFlags.get(jobId)) {
+      this.cancelFlags.delete(jobId);
+      if (this.getJob(jobId)?.status === 'pending') {
+        this.updateJob(jobId, { status: 'cancelled', ended_at: this.now(), error: 'Đã huỷ trước khi chạy' });
+      }
+      return;
+    }
     this.activeJobByAccount.set(config.account_id, jobId);
 
     const startedAt = this.now();

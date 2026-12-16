@@ -54,6 +54,16 @@ export interface ServiceAppOptions {
   deps?: ServiceAppDeps;
 }
 
+/** ServiceApp.stop budget (stays inside Deplao's 8 s graceful stop window together with the server close). */
+const STOP_JOBS_WAIT_MS = 4000;
+const STOP_BROWSERS_WAIT_MS = 2000;
+
+function withTimeout(p: Promise<unknown>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([p.then(() => undefined), new Promise<void>((r) => { timer = setTimeout(r, ms); })])
+    .finally(() => { if (timer) clearTimeout(timer); });
+}
+
 const IMAGE_MIME: Record<string, string> = {
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
 };
@@ -267,13 +277,15 @@ export function createServiceApp(opts: ServiceAppOptions): ServiceApp {
       autoComment.start();
     },
     async stop() {
-      autoComment.stop();
-      await browser.closeAll().catch(() => {});
+      // Worker first and bounded: in-flight jobs are cancelled and get a short wait, so nothing posts after a stop
+      await autoComment.shutdown(STOP_JOBS_WAIT_MS).catch(() => {});
+      await withTimeout(browser.closeAll().catch(() => {}), STOP_BROWSERS_WAIT_MS);
       // Nothing is running any more: leave no job 'running'/'pending' behind
       try { recoverInterruptedAutoCommentJobs(db); } catch { /* db already closed */ }
       try { db.close(); } catch { /* already closed */ }
     },
-    runningJobs: () => autoComment.getWorkerStatus().runningCount,
+    // Queued jobs count too: a restart-when-idle must not fail jobs that are waiting for their account
+    runningJobs: () => { const w = autoComment.getWorkerStatus(); return w.runningCount + w.pendingCount; },
   };
   return app;
 }

@@ -225,3 +225,30 @@ test('getQuota counts only usage inside the current batch window, not earlier to
   expect(q.batchUsed).toBe(2);
   expect(q).not.toHaveProperty('dayUsed');
 });
+
+test('shutdown cancels running and queued jobs, waits for them, and refuses new ones (nothing posts after stop)', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const { service } = setup(async (id) => { await gate; return session(id); });
+  current = service;
+  (withBrowserCommenter as jest.Mock).mockClear();
+  (axios.get as jest.Mock).mockClear();
+  const a = service.saveConfig(flow());
+  const b = service.saveConfig(flow()); // same account: queued behind the first job
+  const { jobId: ja } = await service.runJobNow(a);
+  const { jobId: jb } = await service.runJobNow(b);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(service.getJob(ja)!.status).toBe('running');
+  expect(service.getJob(jb)!.status).toBe('pending');
+
+  const done = service.shutdown(2000);
+  release(); // the running job's session arrives only after the stop
+  await done;
+  expect(service.getJob(ja)!.status).toBe('cancelled');
+  expect(service.getJob(jb)!.status).toBe('cancelled');
+  expect(withBrowserCommenter).not.toHaveBeenCalled();
+  expect(axios.get).not.toHaveBeenCalled();
+  await expect(service.runJobNow(a)).rejects.toThrow();
+  service.start();
+  expect(service.getWorkerStatus().enabled).toBe(false);
+});

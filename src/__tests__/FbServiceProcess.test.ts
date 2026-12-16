@@ -174,3 +174,84 @@ describe('ServiceApp.stop job recovery', () => {
     expect(rows.map((r) => r.status)).toEqual(['failed', 'failed']);
   });
 });
+
+describe('runService shutdown (bounded, worker first)', () => {
+  const SIGNALS = ['SIGTERM', 'SIGINT', 'uncaughtException', 'unhandledRejection'] as const;
+  let before: Map<string, Function[]>;
+  let exit: jest.SpyInstance;
+  let dir: string;
+
+  beforeEach(() => {
+    before = new Map(SIGNALS.map((s) => [s, process.listeners(s as any).slice()]));
+    exit = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as any);
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fbsvc-'));
+  });
+  afterEach(() => {
+    for (const s of SIGNALS) for (const l of process.listeners(s as any)) if (!before.get(s)!.includes(l)) process.removeListener(s as any, l as any);
+    exit.mockRestore();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const added = (s: string) => process.listeners(s as any).filter((l) => !before.get(s)!.includes(l)) as Function[];
+
+  async function waitUntil(fn: () => boolean, ms = 5000) {
+    const end = Date.now() + ms;
+    while (!fn()) {
+      if (Date.now() > end) throw new Error('timeout');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  function fakeApp(stop: () => Promise<void>) {
+    return (opts: any) => ({
+      methods: {
+        slow: () => new Promise(() => { /* a long RPC (runNow / fetchGroupPosts) that never finishes */ }),
+        'service.stop': async () => { setTimeout(() => opts.onStopRequested?.(), 10); return { ok: true }; },
+      },
+      events: new (require('events').EventEmitter)(),
+      start: async () => {},
+      stop,
+      runningJobs: () => 0,
+    });
+  }
+
+  it('stops the worker and exits while a slow RPC is still in flight', async () => {
+    const { runService } = require('../fbservice/main');
+    const stop = jest.fn(async () => {});
+    const token = 'tok';
+    await runService(
+      { dataDir: dir, key: randomBytes(32).toString('base64'), token, version: '1', browserExecutablePath: '/c' },
+      { createServiceApp: fakeApp(stop) as any },
+    );
+    const info = JSON.parse(fs.readFileSync(path.join(dir, 'service.json'), 'utf8'));
+    const post = (m: string) => fetch(`http://127.0.0.1:${info.port}/v1/call/${m}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: '{}' });
+    const slow = post('slow').then(() => 'answered', () => 'cut');
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await (await post('service.stop')).json()).ok).toBe(true);
+    await waitUntil(() => exit.mock.calls.length > 0);
+    expect(stop).toHaveBeenCalled();
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(await slow).toBe('cut');
+    expect(fs.existsSync(path.join(dir, 'service.json'))).toBe(false);
+  });
+
+  it('a second SIGTERM while stopping exits at once', async () => {
+    const { runService } = require('../fbservice/main');
+    let release!: () => void;
+    const stop = jest.fn(() => new Promise<void>((r) => { release = r; })); // a hung stop
+    await runService(
+      { dataDir: dir, key: randomBytes(32).toString('base64'), token: 't', version: '1', browserExecutablePath: '/c' },
+      { createServiceApp: fakeApp(stop) as any },
+    );
+    const [onTerm] = added('SIGTERM');
+    onTerm();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(stop).toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+    onTerm();
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(fs.existsSync(path.join(dir, 'service.json'))).toBe(false);
+    release();
+    await new Promise((r) => setTimeout(r, 1200)); // let the first shutdown finish (it must not exit twice)
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
+});
