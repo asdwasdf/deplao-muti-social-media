@@ -51,7 +51,10 @@ describe('ProxyRepo', () => {
     const { db, accounts, proxies } = setup();
     const x = proxies.create(p('a'));
     expect(proxies.get(x.id)!.password).toBe('pw');
-    expect(db.queryOne<any>('SELECT password_sealed FROM proxies WHERE id = ?', [x.id])!.password_sealed).not.toContain('pw');
+    // 'pw' can occur by chance in base64 ciphertext (~1%): assert the sealed format instead of a substring
+    const sealed = db.queryOne<any>('SELECT password_sealed FROM proxies WHERE id = ?', [x.id])!.password_sealed;
+    expect(sealed).not.toBe('pw');
+    expect(sealed).toMatch(/^v1:/);
     const pub: any = proxies.listPublic()[0];
     expect(pub.password).toBeUndefined();
     expect(pub.hasPassword).toBe(true);
