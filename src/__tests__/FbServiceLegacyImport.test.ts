@@ -94,6 +94,33 @@ describe('importLegacyAutoComment', () => {
   });
 });
 
+describe('importLegacyAutoComment robustness', () => {
+  it('replaces a truncated copy left by an interrupted import', async () => {
+    const src = deplaoDb();
+    const img = seed(src);
+    const svc = openServiceDatabase(':memory:', nodeSqliteDriver);
+    const bundle = collectLegacyBundle(src, 'ws1', imageDir);
+    await importLegacyAutoComment(svc, imagesDir, bundle);
+    const dest = JSON.parse(svc.queryOne<any>("SELECT comment_attachments FROM fb_auto_comment_configs WHERE id='c1'")!.comment_attachments)[0].file_path;
+    fs.writeFileSync(dest, PNG.subarray(0, 4)); // truncated
+    await importLegacyAutoComment(svc, imagesDir, bundle);
+    expect(fs.readFileSync(dest).equals(fs.readFileSync(img))).toBe(true);
+    expect(fs.readdirSync(imagesDir).filter(f => f.endsWith('.tmp'))).toEqual([]);
+  });
+
+  it('copies a valid image from outside any managed dir and drops a non-image (current trust boundary)', async () => {
+    const svc = openServiceDatabase(':memory:', nodeSqliteDriver);
+    const good = path.join(tmp, 'elsewhere.png'); fs.writeFileSync(good, PNG);
+    const bad = path.join(tmp, 'secret.txt'); fs.writeFileSync(bad, 'secret');
+    const att = (p: string) => ({ file_path: p });
+    const cfg: any = { id: 'c1', workspace_id: '', account_id: '', comments: ['a', 'b'], group_ids: [], created_at: 1, updated_at: 1, enabled: true, comment_attachments: [att(good), att(bad)] };
+    await importLegacyAutoComment(svc, imagesDir, { workspaceId: 'w', configs: [cfg], logs: [], jobs: [], images: [{ originalPath: good }, { originalPath: bad }] });
+    const a = JSON.parse(svc.queryOne<any>('SELECT comment_attachments FROM fb_auto_comment_configs')!.comment_attachments);
+    expect(path.dirname(a[0].file_path)).toBe(imagesDir);
+    expect(a[1]).toBeNull();
+  });
+});
+
 describe('collectLegacyBundle', () => {
   it('never changes Deplao rows', () => {
     const src = deplaoDb();
@@ -138,5 +165,39 @@ describe('runLegacyImportOnce', () => {
     expect(await runLegacyImportOnce(b, 'wsB', imageDir, { call })).toBe('done');
     expect(await runLegacyImportOnce(a, 'wsA', imageDir, { call })).toBe('skipped');
     expect(call.mock.calls.map(c => c[1].workspaceId)).toEqual(['wsA', 'wsA', 'wsA', 'wsB', 'wsB', 'wsB']);
+  });
+});
+
+describe('runLegacyImportOnce chunking and partial failure', () => {
+  function manyLogs(db: ReturnType<typeof deplaoDb>, n: number) {
+    seed(db);
+    for (let i = 0; i < n; i++) db.run(`INSERT INTO fb_auto_comment_logs (id, config_id, group_id, post_id, executed_at) VALUES (?, 'c1', 'g', 'p', 1)`, ['m' + i]);
+  }
+  const serviceClient = (svc: SqlStore, failAt?: number) => {
+    let n = 0;
+    return { call: jest.fn(async (_m: string, b: any) => {
+      if (failAt !== undefined && ++n === failAt) throw new Error('boom');
+      return importLegacyAutoComment(svc, imagesDir, b);
+    }) };
+  };
+
+  it('splits more than 500 logs into several calls and imports all', async () => {
+    const src = deplaoDb(); manyLogs(src, 1200);
+    const svc = openServiceDatabase(':memory:', nodeSqliteDriver);
+    const client = serviceClient(svc);
+    expect(await runLegacyImportOnce(src, 'ws1', imageDir, client)).toBe('done');
+    expect(client.call.mock.calls.length).toBeGreaterThan(2);
+    expect(svc.queryOne<any>('SELECT COUNT(*) n FROM fb_auto_comment_logs')!.n).toBe(1201);
+  });
+
+  it('keeps the flag unset when a later chunk fails, then completes on retry without duplicates', async () => {
+    const src = deplaoDb(); manyLogs(src, 1200);
+    const svc = openServiceDatabase(':memory:', nodeSqliteDriver);
+    await expect(runLegacyImportOnce(src, 'ws1', imageDir, serviceClient(svc, 3))).rejects.toThrow('boom');
+    expect(src.getSetting('fbservice_autocomment_imported')).toBeNull();
+    expect(await runLegacyImportOnce(src, 'ws1', imageDir, serviceClient(svc))).toBe('done');
+    expect(src.getSetting('fbservice_autocomment_imported')).toBe('1');
+    expect(svc.queryOne<any>('SELECT COUNT(*) n FROM fb_auto_comment_logs')!.n).toBe(1201);
+    expect(svc.queryOne<any>('SELECT COUNT(*) n FROM fb_auto_comment_configs')!.n).toBe(2);
   });
 });

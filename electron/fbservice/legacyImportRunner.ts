@@ -19,7 +19,9 @@ export function triggerLegacyImport(): Promise<void> {
     try {
       const client = await FbServiceManager.getInstance().ensureRunning();
       await runInRuntimeScope(async () => {
-        const workspaceId = WorkspaceManager.getInstance().getRuntimeWorkspace().id;
+        const workspace = WorkspaceManager.getInstance().getRuntimeWorkspace();
+        if (workspace.type === 'remote') return; // employee workspaces hold no legacy local data
+        const workspaceId = workspace.id;
         const imageDir = path.join(FileStorageService.getBaseDir(), 'auto-comment-images');
         const result = await runLegacyImportOnce(DatabaseService.getInstance(), workspaceId, imageDir, client);
         if (result === 'done') Logger.log(`[FbService] Imported legacy auto-comment flows of workspace ${workspaceId}`);

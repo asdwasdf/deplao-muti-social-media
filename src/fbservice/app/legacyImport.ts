@@ -16,14 +16,28 @@ export interface LegacyAutoCommentBundle {
 const exists = (db: SqlStore, table: string, id: string) =>
   !!db.queryOne(`SELECT 1 AS x FROM ${table} WHERE id = ?`, [id]);
 
-/** Same source file always maps to the same copy, so repeated imports never pile up duplicates. */
+/**
+ * Same source file always maps to the same copy, so repeated imports never pile up duplicates.
+ *
+ * Trust boundary: `src` is whatever path the RPC caller supplied. Only Deplao main (holding the bearer token, same
+ * machine) calls this, and it only lists files inside its managed image dir, so the service does not re-check the
+ * location. Content validation (extension, size, magic bytes) is still applied to every file.
+ * The copy is atomic (temp file + rename) and an existing destination is re-validated, so a copy interrupted by a
+ * service crash is replaced on the next import instead of being kept.
+ */
 async function copyImage(src: string, imagesDir: string): Promise<string | null> {
   try {
     if (await validateAutoCommentImageFile(src)) return null;
     const dest = path.join(imagesDir, `legacy-${crypto.createHash('sha1').update(path.resolve(src)).digest('hex')}${path.extname(src).toLowerCase()}`);
-    if (!fs.existsSync(dest)) {
-      fs.mkdirSync(imagesDir, { recursive: true });
-      await fs.promises.copyFile(src, dest);
+    fs.mkdirSync(imagesDir, { recursive: true });
+    if (fs.existsSync(dest) && !(await validateAutoCommentImageFile(dest).catch(() => 'invalid'))
+      && fs.statSync(dest).size === fs.statSync(src).size) return dest;
+    const tmp = `${dest}.${process.pid}.tmp`;
+    try {
+      await fs.promises.copyFile(src, tmp);
+      await fs.promises.rename(tmp, dest);
+    } finally {
+      await fs.promises.rm(tmp, { force: true });
     }
     return dest;
   } catch { return null; }
