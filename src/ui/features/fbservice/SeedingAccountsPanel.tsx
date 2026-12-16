@@ -9,9 +9,9 @@ import { PlusIcon, SearchIcon, TrashIcon, UsersIcon } from '@/components/common/
 import type { SeedingAccountDto, ServiceProxyDto } from '@/lib/ipc';
 import { foldSearchText } from '@/components/ui/select';
 import type { AutoCommentQuotaView } from '../autocomment/limitView';
-import { useFbServiceStore } from './fbServiceStore';
+import { useFbServiceStore, useServiceRunning } from './fbServiceStore';
 import {
-  formatAgo, healthBadge, initials, loginStageText, parseLimitInput, proxyLabel, toneVariant,
+  STOPPED_HINT, formatAgo, healthBadge, initials, loginStageText, parseLimitInput, proxyLabel, toneVariant,
 } from './fbServiceView';
 
 type Filter = 'all' | 'healthy' | 'attention';
@@ -25,7 +25,9 @@ export function NickAvatar({ account, className }: { account: Pick<SeedingAccoun
   return <span className={cls} aria-hidden="true">{initials(account.name)}</span>;
 }
 
-function ProxyPicker({ value, proxies, onChange, ariaLabel }: {
+function ProxyPicker({ value, proxies, onChange, ariaLabel, disabled, title }: {
+  disabled?: boolean;
+  title?: string;
   value: number | null;
   proxies: ServiceProxyDto[];
   onChange: (id: number | null) => void;
@@ -35,6 +37,8 @@ function ProxyPicker({ value, proxies, onChange, ariaLabel }: {
     <Select
       controlSize="sm"
       aria-label={ariaLabel}
+      disabled={disabled}
+      title={title}
       value={value == null ? '' : String(value)}
       onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
       wrapperClassName="w-52 min-w-0"
@@ -48,6 +52,7 @@ function ProxyPicker({ value, proxies, onChange, ariaLabel }: {
 /** "Giới hạn" cell: `20 comment / 5 tiếng` + `Đợt này 12/20`; click opens the one-sentence editor. */
 function LimitCell({ accountId, quota }: { accountId: string; quota: AutoCommentQuotaView | undefined }) {
   const setLimits = useFbServiceStore((s) => s.setLimits);
+  const running = useServiceRunning();
   const anchorRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState('');
@@ -80,7 +85,9 @@ function LimitCell({ accountId, quota }: { accountId: string; quota: AutoComment
         ref={anchorRef}
         type="button"
         onClick={toggle}
-        className="flex flex-col items-start rounded-lg px-2 py-1 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        disabled={!running}
+        title={!running ? STOPPED_HINT : undefined}
+        className="flex flex-col items-start rounded-lg px-2 py-1 text-left hover:bg-muted disabled:pointer-events-none disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-haspopup="dialog"
         aria-expanded={open}
       >
@@ -114,7 +121,7 @@ function LimitCell({ accountId, quota }: { accountId: string; quota: AutoComment
               onChange={(e) => setHours(e.target.value)}
             />
             <span>tiếng</span>
-            <Button type="submit" size="sm" loading={saving}>Lưu</Button>
+            <Button type="submit" size="sm" loading={saving} disabled={!running} title={!running ? STOPPED_HINT : undefined}>Lưu</Button>
           </div>
           {error && <p className="text-13 text-destructive">{error}</p>}
         </form>
@@ -125,6 +132,7 @@ function LimitCell({ accountId, quota }: { accountId: string; quota: AutoComment
 
 function AddNickDialog({ open, onOpenChange, proxies }: { open: boolean; onOpenChange: (v: boolean) => void; proxies: ServiceProxyDto[] }) {
   const startLogin = useFbServiceStore((s) => s.startLogin);
+  const running = useServiceRunning();
   const [proxyId, setProxyId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -154,7 +162,7 @@ function AddNickDialog({ open, onOpenChange, proxies }: { open: boolean; onOpenC
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>Hủy</Button>
-        <Button loading={busy} onClick={submit}>Mở cửa sổ đăng nhập</Button>
+        <Button loading={busy} disabled={!running} title={!running ? STOPPED_HINT : undefined} onClick={submit}>Mở cửa sổ đăng nhập</Button>
       </DialogFooter>
     </Dialog>
   );
@@ -166,7 +174,8 @@ export default function SeedingAccountsPanel() {
   const quotas = useFbServiceStore((s) => s.quotas);
   const openBrowsers = useFbServiceStore((s) => s.openBrowsers);
   const login = useFbServiceStore((s) => s.login);
-  const running = useFbServiceStore((s) => s.status.state === 'running');
+  const running = useServiceRunning();
+  const stoppedTitle = !running ? STOPPED_HINT : undefined;
   const { cancelLogin, setAccountProxy, checkAccount, removeAccount, openBrowser, closeBrowser } = useFbServiceStore.getState();
 
   const [query, setQuery] = useState('');
@@ -226,6 +235,7 @@ export default function SeedingAccountsPanel() {
           size="sm"
           leftIcon={<PlusIcon className="size-4" />}
           disabled={!running || login !== null}
+          title={stoppedTitle}
           onClick={() => setAddOpen(true)}
         >
           Thêm nick
@@ -282,6 +292,8 @@ export default function SeedingAccountsPanel() {
                           value={a.proxyId}
                           proxies={proxies}
                           ariaLabel={`Proxy của ${a.name}`}
+                          disabled={!running || !!rowBusy}
+                          title={stoppedTitle}
                           onChange={(id) => void withBusy(a.id, 'proxy', () => setAccountProxy(a.id, id))}
                         />
                       </td>
@@ -294,16 +306,16 @@ export default function SeedingAccountsPanel() {
                       </td>
                       <td className="px-4 py-2.5">
                         <div className="flex items-center justify-end gap-1">
-                          <Button size="sm" variant="ghost" loading={rowBusy === 'check'} disabled={!!rowBusy}
+                          <Button size="sm" variant="ghost" loading={rowBusy === 'check'} disabled={!running || !!rowBusy} title={stoppedTitle}
                             onClick={() => void withBusy(a.id, 'check', () => checkAccount(a.id))}>
                             Kiểm tra
                           </Button>
-                          <Button size="sm" variant="ghost" loading={rowBusy === 'browser'} disabled={!!rowBusy}
+                          <Button size="sm" variant="ghost" loading={rowBusy === 'browser'} disabled={!running || !!rowBusy} title={stoppedTitle}
                             onClick={() => void withBusy(a.id, 'browser', () => (open ? closeBrowser(a.id) : openBrowser(a.id)))}>
                             {open ? 'Đóng trình duyệt' : 'Mở trình duyệt'}
                           </Button>
-                          <Tooltip content="Xóa nick">
-                            <Button size="icon-sm" variant="ghost" aria-label={`Xóa ${a.name}`} disabled={!!rowBusy}
+                          <Tooltip content={running ? 'Xóa nick' : STOPPED_HINT}>
+                            <Button size="icon-sm" variant="ghost" aria-label={`Xóa ${a.name}`} disabled={!running || !!rowBusy}
                               className="text-muted-foreground hover:text-destructive"
                               onClick={() => setConfirmRemove(a)}>
                               <TrashIcon className="size-4" />
@@ -345,6 +357,8 @@ export default function SeedingAccountsPanel() {
           <Button variant="secondary" onClick={() => setConfirmRemove(null)}>Hủy</Button>
           <Button
             variant="destructive"
+            disabled={!running}
+            title={stoppedTitle}
             onClick={() => {
               const a = confirmRemove;
               setConfirmRemove(null);

@@ -9,8 +9,8 @@ import { foldSearchText } from '@/components/ui/select';
 import { CloseIcon, DownloadIcon, EditIcon, GlobeIcon, PlusIcon, SearchIcon, TrashIcon } from '@/components/common/icons';
 import ipc, { type ServiceProxyDto } from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
-import { useFbServiceStore, type ProxyInput } from './fbServiceStore';
-import { isSameProxy, proxyTestBadge, toneVariant, validateProxyForm } from './fbServiceView';
+import { useFbServiceStore, useServiceRunning, type ProxyInput } from './fbServiceStore';
+import { STOPPED_HINT, isSameProxy, proxyTestBadge, toneVariant, validateProxyForm } from './fbServiceView';
 
 const TYPES: ServiceProxyDto['type'][] = ['http', 'https', 'socks4', 'socks5'];
 
@@ -23,6 +23,7 @@ function ProxyFormDialog({ editing, open, onOpenChange }: {
   onOpenChange: (v: boolean) => void;
 }) {
   const { createProxy, updateProxy } = useFbServiceStore.getState();
+  const running = useServiceRunning();
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [errors, setErrors] = useState<{ host?: string; port?: string }>({});
   const [saving, setSaving] = useState(false);
@@ -40,7 +41,7 @@ function ProxyFormDialog({ editing, open, onOpenChange }: {
   const save = async () => {
     const errs = validateProxyForm(form);
     setErrors(errs);
-    if (errs.host || errs.port) return;
+    if (errs.host || errs.port || !running) return;
     const input: ProxyInput = {
       name: form.name.trim(),
       type: form.type,
@@ -102,7 +103,7 @@ function ProxyFormDialog({ editing, open, onOpenChange }: {
       </DialogBody>
       <DialogFooter>
         <Button variant="secondary" onClick={() => onOpenChange(false)}>Hủy</Button>
-        <Button loading={saving} onClick={() => void save()}>{editing ? 'Lưu' : 'Thêm proxy'}</Button>
+        <Button loading={saving} disabled={!running} title={!running ? STOPPED_HINT : undefined} onClick={() => void save()}>{editing ? 'Lưu' : 'Thêm proxy'}</Button>
       </DialogFooter>
     </Dialog>
   );
@@ -112,6 +113,7 @@ function ImportDrawer({ onClose }: { onClose: () => void }) {
   const motionRef = useOverlayMotion('drawer-right');
   const proxies = useFbServiceStore((s) => s.proxies);
   const importFromDeplao = useFbServiceStore((s) => s.importFromDeplao);
+  const running = useServiceRunning();
   const [list, setList] = useState<ServiceProxyDto[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
@@ -213,7 +215,7 @@ function ImportDrawer({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
           <Button variant="secondary" onClick={onClose}>Hủy</Button>
-          <Button loading={busy} disabled={picked.size === 0} onClick={() => void submit()}>
+          <Button loading={busy} disabled={!running || picked.size === 0} title={!running ? STOPPED_HINT : undefined} onClick={() => void submit()}>
             {picked.size > 0 ? `Nhập ${picked.size} proxy` : 'Nhập proxy'}
           </Button>
         </div>
@@ -227,7 +229,8 @@ export default function ProxyPanel() {
   const proxies = useFbServiceStore((s) => s.proxies);
   const accounts = useFbServiceStore((s) => s.accounts);
   const tests = useFbServiceStore((s) => s.proxyTests);
-  const running = useFbServiceStore((s) => s.status.state === 'running');
+  const running = useServiceRunning();
+  const stoppedTitle = !running ? STOPPED_HINT : undefined;
   const { testProxy, removeProxy } = useFbServiceStore.getState();
 
   const [query, setQuery] = useState('');
@@ -273,10 +276,10 @@ export default function ProxyPanel() {
           onChange={(e) => setQuery(e.target.value)}
         />
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" leftIcon={<DownloadIcon className="size-4" />} disabled={!running} onClick={() => setImportOpen(true)}>
+          <Button size="sm" variant="outline" leftIcon={<DownloadIcon className="size-4" />} disabled={!running} title={stoppedTitle} onClick={() => setImportOpen(true)}>
             Nhập từ Deplao…
           </Button>
-          <Button size="sm" leftIcon={<PlusIcon className="size-4" />} disabled={!running} onClick={() => openForm(null)}>
+          <Button size="sm" leftIcon={<PlusIcon className="size-4" />} disabled={!running} title={stoppedTitle} onClick={() => openForm(null)}>
             Thêm proxy
           </Button>
         </div>
@@ -317,14 +320,14 @@ export default function ProxyPanel() {
                       <td className="px-4 py-3 text-sm text-foreground tabular-nums">{n} nick</td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1">
-                          <Button size="sm" variant="ghost" loading={testing.has(p.id)} onClick={() => void runTest(p.id)}>Kiểm tra</Button>
-                          <Tooltip content="Sửa">
-                            <Button size="icon-sm" variant="ghost" aria-label={`Sửa ${p.name || p.host}`} onClick={() => openForm(p)}>
+                          <Button size="sm" variant="ghost" loading={testing.has(p.id)} disabled={!running} title={stoppedTitle} onClick={() => void runTest(p.id)}>Kiểm tra</Button>
+                          <Tooltip content={running ? 'Sửa' : STOPPED_HINT}>
+                            <Button size="icon-sm" variant="ghost" aria-label={`Sửa ${p.name || p.host}`} disabled={!running} onClick={() => openForm(p)}>
                               <EditIcon className="size-4" />
                             </Button>
                           </Tooltip>
-                          <Tooltip content="Xóa">
-                            <Button size="icon-sm" variant="ghost" aria-label={`Xóa ${p.name || p.host}`}
+                          <Tooltip content={running ? 'Xóa' : STOPPED_HINT}>
+                            <Button size="icon-sm" variant="ghost" aria-label={`Xóa ${p.name || p.host}`} disabled={!running}
                               className="text-muted-foreground hover:text-destructive" onClick={() => setConfirmRemove(p)}>
                               <TrashIcon className="size-4" />
                             </Button>
@@ -361,7 +364,8 @@ export default function ProxyPanel() {
           <Button variant="secondary" onClick={() => setConfirmRemove(null)}>Hủy</Button>
           <Button
             variant="destructive"
-            disabled={removeBlockedBy > 0}
+            disabled={!running || removeBlockedBy > 0}
+            title={stoppedTitle}
             onClick={() => {
               const p = confirmRemove;
               setConfirmRemove(null);

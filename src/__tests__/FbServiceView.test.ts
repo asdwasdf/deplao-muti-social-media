@@ -1,5 +1,7 @@
 import {
+  STOPPED_HINT,
   batchTotals,
+  canAct,
   eventRefreshTargets,
   flowQuotaLine,
   flowsNeedingAccount,
@@ -156,5 +158,16 @@ describe('initials', () => {
     expect(initials('Trần Nam')).toBe('TN');
     expect(initials('Lan')).toBe('L');
     expect(initials('  ')).toBe('?');
+  });
+});
+
+describe('canAct', () => {
+  it('allows service actions only while the service is running (each call would start a stopped service)', () => {
+    expect(canAct({ state: 'running' })).toBe(true);
+    expect(canAct({ state: 'running', restartPending: true })).toBe(true);
+    expect(canAct({ state: 'starting' })).toBe(false);
+    expect(canAct({ state: 'stopped' })).toBe(false);
+    expect(canAct({ state: 'unresponsive' })).toBe(false);
+    expect(STOPPED_HINT).toBe('FB Service đang dừng');
   });
 });

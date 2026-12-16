@@ -18,7 +18,7 @@ import ipc, {
 import { useAppStore } from '@/store/app/appStore';
 import type { AutoCommentQuotaView } from '../autocomment/limitView';
 import { loadSeedingAccounts } from '../autocomment/loadAccounts';
-import { eventRefreshTargets, type AutoCommentConfig, type ProxyTestResult } from './fbServiceView';
+import { STOPPED_HINT, canAct, eventRefreshTargets, type AutoCommentConfig, type ProxyTestResult } from './fbServiceView';
 
 export interface LoginAttempt {
   attemptId: string | null;
@@ -87,7 +87,17 @@ async function call<T>(p: Promise<Envelope<T>> | undefined, fallbackError: strin
   return { ok: false };
 }
 
-const isRunning = (s: FbServiceStatusDto) => s.state === 'running';
+const isRunning = canAct;
+
+/** True (and says so) when the service is not running: the action would start a stopped service. */
+function blocked(): boolean {
+  if (canAct(useFbServiceStore.getState().status)) return false;
+  notify(STOPPED_HINT, 'warning');
+  return true;
+}
+
+/** One switch for every action control in the FB Service screens. */
+export const useServiceRunning = () => useFbServiceStore((s) => canAct(s.status));
 
 export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   status: { state: 'starting' },
@@ -188,6 +198,7 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   },
 
   startLogin: async (proxyId) => {
+    if (blocked()) return false;
     set({ login: { attemptId: null, stage: 'opening' } });
     const r = await call(ipc.fbService?.accounts.startLogin({ proxyId }), 'Không mở được cửa sổ đăng nhập');
     if (!r.ok) { set({ login: null }); return false; }
@@ -199,22 +210,26 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   cancelLogin: async () => {
     const attemptId = get().login?.attemptId;
     set({ login: null });
-    if (attemptId) await call(ipc.fbService?.accounts.cancelLogin({ attemptId }), 'Không hủy được đăng nhập');
+    // The login window died with the service; calling it would start the service again.
+    if (attemptId && isRunning(get().status)) await call(ipc.fbService?.accounts.cancelLogin({ attemptId }), 'Không hủy được đăng nhập');
   },
 
   setAccountProxy: async (id, proxyId) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.accounts.setProxy({ id, proxyId }), 'Không đổi được proxy');
     await get().refreshAccounts();
     return r.ok;
   },
 
   checkAccount: async (id) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.accounts.check({ id }), 'Không kiểm tra được nick');
     await get().refreshAccounts();
     return r.ok;
   },
 
   removeAccount: async (id) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.accounts.remove({ id }), 'Không xóa được nick');
     if (r.ok) set((s) => { const { [id]: _, ...rest } = s.openBrowsers; return { openBrowsers: rest }; });
     await Promise.all([get().refreshAccounts(), get().refreshFlows()]);
@@ -222,18 +237,21 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   },
 
   openBrowser: async (id) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.accounts.openBrowser({ id }), 'Không mở được trình duyệt');
     if (r.ok) set((s) => ({ openBrowsers: { ...s.openBrowsers, [id]: true } }));
     return r.ok;
   },
 
   closeBrowser: async (id) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.accounts.closeBrowser({ id }), 'Không đóng được trình duyệt');
     if (r.ok) set((s) => { const { [id]: _, ...rest } = s.openBrowsers; return { openBrowsers: rest }; });
     return r.ok;
   },
 
   setLimits: async (accountId, limits) => {
+    if (blocked()) return false;
     try {
       const r = await ipc.autoComment.setLimits({ accountId, limits });
       if (!r?.success) { notify(r?.error || 'Không lưu được giới hạn'); return false; }
@@ -246,12 +264,14 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   },
 
   createProxy: async (input) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.proxies.create(input), 'Không thêm được proxy');
     await get().refreshProxies();
     return r.ok;
   },
 
   updateProxy: async (id, patch) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.proxies.update({ id, patch }), 'Không lưu được proxy');
     if (r.ok) set((s) => { const { [id]: _, ...rest } = s.proxyTests; return { proxyTests: rest }; });
     await get().refreshProxies();
@@ -259,12 +279,14 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   },
 
   removeProxy: async (id) => {
+    if (blocked()) return false;
     const r = await call(ipc.fbService?.proxies.remove({ id }), 'Không xóa được proxy');
     await Promise.all([get().refreshProxies(), get().refreshAccounts()]);
     return r.ok;
   },
 
   testProxy: async (id) => {
+    if (blocked()) return;
     try {
       const r = await ipc.fbService?.proxies.test({ id });
       const result: ProxyTestResult = r?.success && r.data
@@ -277,12 +299,14 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
   },
 
   importFromDeplao: async (ids) => {
+    if (blocked()) return null;
     const r = await call(ipc.fbService?.proxies.importFromDeplao({ ids }), 'Không nhập được proxy');
     await get().refreshProxies();
     return r.ok ? r.data : null;
   },
 
   saveFlow: async (config) => {
+    if (blocked()) return false;
     try {
       const r = await ipc.autoComment.saveConfig(config);
       if (!r?.success) { notify(r?.error || 'Không lưu được flow'); return false; }
@@ -298,8 +322,9 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
 function applyStatus(status: FbServiceStatusDto) {
   const prev = useFbServiceStore.getState().status;
   // Browsers die with the service: forget them when it is no longer running.
-  const clearBrowsers = status.state !== 'running';
-  useFbServiceStore.setState({ status, ...(clearBrowsers ? { openBrowsers: {} } : {}) });
+  // A pending login window dies with it too.
+  const stopped = !canAct(status);
+  useFbServiceStore.setState({ status, ...(stopped ? { openBrowsers: {}, login: null } : {}) });
   if (prev.state !== 'running' && status.state === 'running') void useFbServiceStore.getState().refresh();
 }
 

@@ -33,6 +33,17 @@ export function statusBadge(s: FbServiceStatusDto): ToneLabel {
   }
 }
 
+/** Hint on controls that are disabled because the service is not running. */
+export const STOPPED_HINT = 'FB Service đang dừng';
+
+/**
+ * Whether the screens may call the service. Every `ipc.fbService.*` / `ipc.autoComment.*` call goes through Deplao's
+ * `ensureRunning`, which starts a stopped service, so actions are only offered while it is running.
+ */
+export function canAct(s: FbServiceStatusDto): boolean {
+  return s.state === 'running';
+}
+
 export function healthBadge(h: AccountHealth): ToneLabel {
   switch (h) {
     case 'verified': return { label: 'Khỏe', tone: 'green' };

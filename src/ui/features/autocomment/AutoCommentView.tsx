@@ -24,9 +24,9 @@ import { cn } from '@/lib/cn';
 import { buildFacebookGroupPostUrl } from './postUrl';
 import { autoSchedule, flowQuotaFit, limitStatus } from './limitView';
 import type { AutoCommentLimitsDto } from '@/lib/ipc';
-import { useFbServiceStore } from '../fbservice/fbServiceStore';
+import { useFbServiceStore, useServiceRunning } from '../fbservice/fbServiceStore';
 import {
-  flowQuotaLine, healthBadge, jobBadge, toneVariant, type AutoCommentConfig,
+  STOPPED_HINT, flowQuotaLine, healthBadge, jobBadge, toneVariant, type AutoCommentConfig,
 } from '../fbservice/fbServiceView';
 import { NickAvatar } from '../fbservice/SeedingAccountsPanel';
 
@@ -142,7 +142,9 @@ export const AutoCommentView: React.FC = () => {
   const configs = useFbServiceStore((s) => s.flows);
   const accounts = useFbServiceStore((s) => s.accounts);
   const quotas = useFbServiceStore((s) => s.quotas);
-  const running = useFbServiceStore((s) => s.status.state === 'running');
+  // Every autoComment call starts a stopped service (ensureRunning): actions are offered only while it runs.
+  const running = useServiceRunning();
+  const stoppedTitle = !running ? STOPPED_HINT : undefined;
   const jobTick = useFbServiceStore((s) => s.jobTick);
   const refreshFlows = useFbServiceStore((s) => s.refreshFlows);
   const saveFlow = useFbServiceStore((s) => s.saveFlow);
@@ -225,18 +227,25 @@ export const AutoCommentView: React.FC = () => {
   }, [running, configIds, jobTick, refreshJobs]);
 
   useEffect(() => {
-    if (!isEditing || !formAccountId) { setFormLimits(null); return; }
+    if (!isEditing || !formAccountId || !running) { setFormLimits(null); return; }
     let alive = true;
     setFormLimits(null);
     ipc.autoComment.getQuota({ accountId: formAccountId })
       .then((r) => { if (alive && r?.success && r.quota) setFormLimits(r.quota.limits); })
       .catch(() => {});
     return () => { alive = false; };
-  }, [isEditing, formAccountId]);
+  }, [isEditing, formAccountId, running]);
 
   useEffect(() => {
     setDemoAccountId((cur) => (cur && accounts.some((a) => a.id === cur) ? cur : accounts[0]?.id || ''));
   }, [accounts]);
+
+  /** False (and shows why) when the service is not running. */
+  const canCall = (): boolean => {
+    if (running) return true;
+    setError(STOPPED_HINT);
+    return false;
+  };
 
   const loadData = async () => {
     await refreshFlows();
@@ -262,6 +271,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleEditConfig = (config: AutoCommentConfig) => {
+    if (!canCall()) return;
     setSelectedConfig(config);
     // A flow whose nick was removed opens with an empty picker.
     setFormAccountId(accounts.some((a) => a.id === config.account_id) ? config.account_id : '');
@@ -298,6 +308,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleSaveConfig = async () => {
+    if (!canCall()) return;
     if (!formAccountId) { setError('Vui lòng chọn nick seeding'); return; }
     // Mỗi mẫu trim whitespace; nếu trim rỗng → reject (yêu cầu người dùng xoá ô đó).
     const trimmed = formCommentTemplates.map((s) => s.trim());
@@ -343,6 +354,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleDeleteConfig = async (id: string) => {
+    if (!canCall()) return;
     setLoading(true);
     try {
       const result = await ipc.autoComment.deleteConfig({ id });
@@ -354,6 +366,7 @@ export const AutoCommentView: React.FC = () => {
 
   // Re-derive a flow's schedule from its nick's current limits.
   const replanFlow = async (config: AutoCommentConfig, limits: AutoCommentLimitsDto) => {
+    if (!canCall()) return;
     setError(null);
     const plan = autoSchedule(limits, config.comment_count_per_post || 1);
     if (plan.max_posts_per_run === config.max_posts_per_run && plan.schedule_minutes === config.schedule_minutes) return;
@@ -362,6 +375,7 @@ export const AutoCommentView: React.FC = () => {
 
   // Inline saves from a flow card (enable switch, nick picker); errors are shown by the store.
   const saveFromCard = async (config: AutoCommentConfig) => {
+    if (!canCall()) return;
     setSavingFlow((s) => ({ ...s, [config.id]: true }));
     try { await saveFlow(config); } finally {
       setSavingFlow(({ [config.id]: _, ...rest }) => rest);
@@ -369,6 +383,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleRunNow = async (configId: string) => {
+    if (!canCall()) return;
     setError(null);
     try {
       const r = await ipc.autoComment.runJob({ configId });
@@ -378,6 +393,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleFetchGroupPosts = async () => {
+    if (!canCall()) return;
     if (!demoAccountId) { setError('Vui lòng chọn nick seeding'); return; }
     const groupId = demoGroupId.match(/groups\/(\d+)|^\s*(\d+)\s*$/)?.slice(1).find(Boolean) || '';
     if (!groupId) { setError('Group ID không hợp lệ'); return; }
@@ -412,6 +428,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleStopFlow = async (configId: string) => {
+    if (!canCall()) return;
     if (!confirm('Dừng flow này? Job đang chờ sẽ bị huỷ, job đang chạy sẽ được yêu cầu dừng an toàn. Lịch chạy tự động vẫn giữ.')) return;
     try {
       const r = await ipc.autoComment.stopFlow({ configId });
@@ -421,6 +438,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleCancelJob = async (jobId: string, configId: string) => {
+    if (!canCall()) return;
     try {
       const r = await ipc.autoComment.cancelJob({ jobId });
       if (!r.success) setError(r.error || 'Không thể huỷ job');
@@ -429,6 +447,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleViewJobLogs = async (jobId: string) => {
+    if (!canCall()) return;
     try {
       const r = await ipc.autoComment.getJobLogs({ jobId, limit: 200 });
       if (r.success) setJobLogs({ jobId, logs: r.logs || [] });
@@ -436,6 +455,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleViewLegacyLogs = async (configId: string) => {
+    if (!canCall()) return;
     try {
       const r = await ipc.autoComment.getLogs({ configId, limit: 50 });
       if (r.success) setLegacyLogs({ configId, logs: r.logs || [] });
@@ -480,6 +500,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const selectTemplateImage = async (idx: number) => {
+    if (!canCall()) return;
     setError(null);
     try {
       const result = await ipc.autoComment.selectTemplateImage();
@@ -604,7 +625,9 @@ export const AutoCommentView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => selectTemplateImage(idx)}
-                        className="h-9 px-3 rounded-lg border border-input bg-field text-foreground text-sm font-medium hover:bg-muted"
+                        disabled={!running}
+                        title={stoppedTitle}
+                        className="disabled:opacity-50 h-9 px-3 rounded-lg border border-input bg-field text-foreground text-sm font-medium hover:bg-muted"
                         aria-label={`${formCommentAttachments[idx] ? 'Đổi' : 'Chọn'} ảnh cho mẫu ${idx + 1}`}
                       >
                         {formCommentAttachments[idx] ? 'Đổi ảnh' : 'Chọn ảnh'}
@@ -791,8 +814,9 @@ export const AutoCommentView: React.FC = () => {
               </button>
               <button
                 onClick={handleSaveConfig}
-                className="h-11 px-6 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-hover transition-colors flex-1 md:flex-none md:min-w-[160px] justify-center"
-                disabled={loading}
+                title={stoppedTitle}
+                className="disabled:opacity-50 h-11 px-6 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-hover transition-colors flex-1 md:flex-none md:min-w-[160px] justify-center"
+                disabled={loading || !running}
               >
                 {loading ? (
                   <span className="inline-block w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -851,7 +875,10 @@ export const AutoCommentView: React.FC = () => {
               size="sm"
               variant="ghost"
               className="ml-1"
+              disabled={!running}
+              title={stoppedTitle}
               onClick={async () => {
+                if (!canCall()) return;
                 await (worker.enabled ? ipc.autoComment.stopWorker() : ipc.autoComment.startWorker());
                 await refreshWorker();
               }}
@@ -955,7 +982,8 @@ export const AutoCommentView: React.FC = () => {
                         aria-label={`Chọn nick seeding cho Flow ${flowIndex + 1}`}
                         placeholder="Chọn nick seeding"
                         value=""
-                        disabled={saving || accounts.length === 0}
+                        disabled={!running || saving || accounts.length === 0}
+                        title={stoppedTitle}
                         wrapperClassName="w-44"
                         className="border-warning/40 bg-warning/10 text-warning hover:bg-warning/20"
                         onChange={(e) => { if (e.target.value) void saveFromCard({ ...config, account_id: e.target.value }); }}
@@ -964,10 +992,10 @@ export const AutoCommentView: React.FC = () => {
                       </Select>
                     )}
 
-                    <span title={needsNick ? 'Cần chọn nick để bật' : undefined}>
+                    <span title={!running ? STOPPED_HINT : needsNick ? 'Cần chọn nick để bật' : undefined}>
                       <Switch
                         checked={config.enabled && !needsNick}
-                        disabled={needsNick || saving}
+                        disabled={!running || needsNick || saving}
                         aria-label={config.enabled ? `Tắt Flow ${flowIndex + 1}` : `Bật Flow ${flowIndex + 1}`}
                         onCheckedChange={(next) => void saveFromCard({ ...config, enabled: next })}
                       />
@@ -977,13 +1005,13 @@ export const AutoCommentView: React.FC = () => {
                       <Button
                         size="sm"
                         variant="secondary"
-                        disabled={needsNick || hasActiveJob}
-                        title={needsNick ? 'Cần chọn nick để bật' : hasActiveJob ? 'Đã có job đang chạy/đang chờ' : 'Chạy ngay bây giờ'}
+                        disabled={!running || needsNick || hasActiveJob}
+                        title={!running ? STOPPED_HINT : needsNick ? 'Cần chọn nick để bật' : hasActiveJob ? 'Đã có job đang chạy/đang chờ' : 'Chạy ngay bây giờ'}
                         onClick={() => handleRunNow(config.id)}
                       >
                         Chạy ngay
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => handleEditConfig(config)}>Sửa</Button>
+                      <Button size="sm" variant="ghost" disabled={!running} title={stoppedTitle} onClick={() => handleEditConfig(config)}>Sửa</Button>
                       <DropdownMenu
                         align="end"
                         trigger={
@@ -995,12 +1023,12 @@ export const AutoCommentView: React.FC = () => {
                         <DropdownMenuItem onSelect={() => setActiveConfigId(isActive ? null : config.id)}>
                           {isActive ? 'Ẩn lịch sử job' : 'Lịch sử job'}
                         </DropdownMenuItem>
-                        <DropdownMenuItem disabled={!hasActiveJob} onSelect={() => handleStopFlow(config.id)}>Dừng job đang chạy</DropdownMenuItem>
-                        <DropdownMenuItem disabled={!quota || !offPlan} onSelect={() => quota && replanFlow(config, quota.limits)}>
+                        <DropdownMenuItem disabled={!running || !hasActiveJob} onSelect={() => handleStopFlow(config.id)}>Dừng job đang chạy</DropdownMenuItem>
+                        <DropdownMenuItem disabled={!running || !quota || !offPlan} onSelect={() => quota && replanFlow(config, quota.limits)}>
                           Tự xếp lại lịch
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem destructive onSelect={() => setShowDeleteConfirm(config.id)}>Xóa flow</DropdownMenuItem>
+                        <DropdownMenuItem destructive disabled={!running} onSelect={() => setShowDeleteConfirm(config.id)}>Xóa flow</DropdownMenuItem>
                       </DropdownMenu>
                     </div>
                   </div>
@@ -1014,7 +1042,7 @@ export const AutoCommentView: React.FC = () => {
                         ? <>Lịch này lệch với giới hạn: cần ~{fit.perBatch} comment/đợt, giới hạn {quota.limits.batchLimit}. Job sẽ dồn comment đầu đợt rồi đứng chờ.</>
                         : <>Lịch này chưa dùng hết giới hạn hiện tại ({quota.limits.batchLimit}/đợt).</>}
                     </span>
-                    <Button size="sm" variant="ghost" className="h-7 bg-warning/15 text-warning hover:bg-warning/25 hover:text-warning" onClick={() => replanFlow(config, quota.limits)}>
+                    <Button size="sm" variant="ghost" className="h-7 bg-warning/15 text-warning hover:bg-warning/25 hover:text-warning" disabled={!running} title={stoppedTitle} onClick={() => replanFlow(config, quota.limits)}>
                       Tự xếp lại lịch
                     </Button>
                   </div>
@@ -1042,7 +1070,8 @@ export const AutoCommentView: React.FC = () => {
                         <p className="text-sm font-medium text-foreground">Lịch sử job (5 gần nhất)</p>
                         <button
                           onClick={() => handleViewLegacyLogs(config.id)}
-                          className="text-xs text-muted-foreground hover:text-primary hover:underline"
+                          disabled={!running}
+                          className="disabled:pointer-events-none disabled:opacity-50 text-xs text-muted-foreground hover:text-primary hover:underline"
                           title="Log ghi trước khi có lịch sử theo job"
                         >
                           Log cũ
@@ -1082,11 +1111,11 @@ export const AutoCommentView: React.FC = () => {
                                   </td>
                                   <td className="flex items-center gap-2 py-2 pr-2">
                                     {(j.status === 'pending' || j.status === 'running') && (
-                                      <button onClick={() => handleCancelJob(j.id, config.id)} className="whitespace-nowrap text-destructive hover:underline">
+                                      <button onClick={() => handleCancelJob(j.id, config.id)} disabled={!running} title={stoppedTitle} className="disabled:opacity-50 whitespace-nowrap text-destructive hover:underline">
                                         Huỷ
                                       </button>
                                     )}
-                                    <button onClick={() => handleViewJobLogs(j.id)} className="whitespace-nowrap text-primary hover:underline">
+                                    <button onClick={() => handleViewJobLogs(j.id)} disabled={!running} title={stoppedTitle} className="disabled:opacity-50 whitespace-nowrap text-primary hover:underline">
                                       Logs
                                     </button>
                                   </td>
@@ -1161,7 +1190,7 @@ export const AutoCommentView: React.FC = () => {
                   />
                   bài
                 </label>
-                <Button size="sm" variant="outline" loading={demoLoading} disabled={!demoAccountId} onClick={handleFetchGroupPosts}>
+                <Button size="sm" variant="outline" loading={demoLoading} disabled={!running || !demoAccountId} onClick={handleFetchGroupPosts}>
                   Xem thử
                 </Button>
               </div>
@@ -1225,7 +1254,7 @@ export const AutoCommentView: React.FC = () => {
         </DialogHeader>
         <DialogFooter>
           <Button variant="secondary" onClick={() => setShowDeleteConfirm(null)}>Hủy</Button>
-          <Button variant="destructive" loading={loading} onClick={() => deleteTarget && handleDeleteConfig(deleteTarget.id)}>Xóa</Button>
+          <Button variant="destructive" loading={loading} disabled={!running} title={stoppedTitle} onClick={() => deleteTarget && handleDeleteConfig(deleteTarget.id)}>Xóa</Button>
         </DialogFooter>
       </Dialog>
 
