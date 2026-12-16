@@ -22,6 +22,7 @@ import {
 } from '../ipc/facebook/facebookIpc';
 import Logger from '../../src/utils/Logger';
 import { FbServiceManager } from '../fbservice/FbServiceManager';
+import { triggerLegacyImport } from '../fbservice/legacyImportRunner';
 import { tr } from '../../src/shared/i18n';
 import { whatsappRuntime } from '../../src/services/whatsapp/whatsappRuntime';
 import { instagramRuntime } from '../../src/services/instagram/instagramRuntime';
@@ -84,7 +85,7 @@ const facebookRuntime: ChannelRuntime = {
   startWatchdogs: () => {
     startFacebookWakeReconnect();
     // Non-blocking: launch or attach to the background FB Service; Deplao works without it.
-    FbServiceManager.getInstance().ensureRunning().catch(err => {
+    FbServiceManager.getInstance().ensureRunning().then(() => triggerLegacyImport()).catch(err => {
       Logger.error(`[FbService] Failed to start: ${err?.message || err}`);
     });
   },

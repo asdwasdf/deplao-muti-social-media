@@ -13,6 +13,7 @@ import { createAccountBrowserService, type AccountBrowserService } from '../../s
 import { BrowserLoginService, type BrowserLoginEvent } from '../../services/facebook/BrowserLoginService';
 import { toRendererLoginEvent } from '../../services/facebook/browserLoginSave';
 import { FacebookAutoCommentService, recoverInterruptedAutoCommentJobs, type AutoCommentEvent } from '../../services/facebook/FacebookAutoCommentService';
+import { importLegacyAutoComment } from './legacyImport';
 import { importTemplateImage, resolveTemplateImage } from '../../services/facebook/autoCommentFiles';
 import { fetchBasicProfileFromHome, fetchFBHomepage } from '../../services/facebook/FacebookSession';
 import { getChromiumMajor, knownChromiumMajor } from '../../services/facebook/browserProfile/chromiumVersion';
@@ -223,6 +224,7 @@ export function createServiceApp(opts: ServiceAppOptions): ServiceApp {
       return result;
     },
 
+    'legacy.importAutoComment': async (b: any) => importLegacyAutoComment(db, paths.images, b),
     'autoComment.getConfigs': async () => autoComment.getConfigs(),
     'autoComment.getConfig': async ({ id }: { id: string }) => autoComment.getConfig(id),
     'autoComment.saveConfig': async (config: any) => autoComment.saveConfig(config ?? {}),

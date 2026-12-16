@@ -10,6 +10,7 @@ import HttpConnectionManager from '../../../src/services/http/HttpConnectionMana
 import HttpRelayService from '../../../src/services/http/HttpRelayService';
 import ConnectionManager from '../../../src/utils/connection/ConnectionManager';
 import EventBroadcaster from '../../../src/services/event/EventBroadcaster';
+import { triggerLegacyImport } from '../../fbservice/legacyImportRunner';
 import Logger from '../../../src/utils/Logger';
 import { credentialsChanged, isWrongPasswordLogin, normalizeBossUrl } from '../../../src/shared/employee/employeeConnection';
 import { runInRuntimeScope } from '../../../src/services/database/dbScope';
@@ -427,6 +428,9 @@ export function registerWorkspaceIpc(mainWindow: BrowserWindow | null): void {
                         switchedWorkspace._snapshot = snapshot;
                     }
                 }
+
+                // The workspace's DB is now the running one: import its legacy auto-comment flows into the FB Service (once, background).
+                void triggerLegacyImport();
 
                 // Notify the renderer to reload state (the renderer initializes RestQueryService from the URL/token in this payload)
                 if (mainWindow && !mainWindow.isDestroyed()) {
