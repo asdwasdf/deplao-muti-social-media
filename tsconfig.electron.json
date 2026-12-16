@@ -22,7 +22,8 @@
     "src/services/**/*",
     "src/utils/**/*",
     "src/models/**/*",
-    "src/configs/**/*"
+    "src/configs/**/*",
+    "src/fbservice/**/*"
   ],
   "exclude": [
     "src/ui/**/*",

@@ -16,6 +16,7 @@ export function openServiceDatabase(
 ): SqlStore & { close(): void } {
   const db = driver.open(file);
   db.exec('PRAGMA journal_mode = WAL');
+  db.exec('PRAGMA foreign_keys = ON');
   ensureSchema(db);
   return {
     run(sql, params = []) { db.prepare(sql).run(...params); },

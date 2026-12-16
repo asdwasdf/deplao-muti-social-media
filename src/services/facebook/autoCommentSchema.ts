@@ -56,4 +56,10 @@ export const AUTO_COMMENT_JOBS_SCHEMA = `
     CREATE INDEX IF NOT EXISTS idx_fb_auto_comment_jobs_status  ON fb_auto_comment_jobs(status, scheduled_at);
 `;
 
+/** Jobs DDL for the FB Service: service accounts live in seeding_accounts, so no FK to fb_accounts. */
+export const AUTO_COMMENT_JOBS_SERVICE_SCHEMA = AUTO_COMMENT_JOBS_SCHEMA.replace(
+  /,\s*FOREIGN KEY \(account_id\) REFERENCES fb_accounts\(id\) ON DELETE CASCADE/,
+  '',
+);
+
 export { AUTO_COMMENT_USAGE_SCHEMA } from './autoCommentUsageStore';

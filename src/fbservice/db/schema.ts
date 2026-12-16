@@ -1,6 +1,6 @@
 import {
   AUTO_COMMENT_CONFIGS_SCHEMA,
-  AUTO_COMMENT_JOBS_SCHEMA,
+  AUTO_COMMENT_JOBS_SERVICE_SCHEMA,
   AUTO_COMMENT_LOGS_SCHEMA,
   AUTO_COMMENT_USAGE_SCHEMA,
 } from '../../services/facebook/autoCommentSchema';
@@ -41,7 +41,7 @@ export function ensureSchema(db: SqliteConnection): void {
   db.exec(AUTO_COMMENT_CONFIGS_SCHEMA);
   db.exec(AUTO_COMMENT_LOGS_SCHEMA);
   db.exec(AUTO_COMMENT_USAGE_SCHEMA);
-  db.exec(AUTO_COMMENT_JOBS_SCHEMA);
+  db.exec(AUTO_COMMENT_JOBS_SERVICE_SCHEMA);
 
   // Service-only column: which Deplao workspace a flow was imported from.
   const cols = db.prepare('PRAGMA table_info(fb_auto_comment_configs)').all();

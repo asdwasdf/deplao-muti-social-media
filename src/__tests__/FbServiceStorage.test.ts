@@ -5,6 +5,13 @@ import { randomBytes } from 'crypto';
 import { serviceDataPaths } from '../fbservice/core/paths';
 import { createSecretBox } from '../fbservice/core/SecretBox';
 import { openServiceDatabase } from '../fbservice/db/ServiceDatabase';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  AUTO_COMMENT_CONFIGS_SCHEMA,
+  AUTO_COMMENT_JOBS_SCHEMA,
+  AUTO_COMMENT_JOBS_SERVICE_SCHEMA,
+  AUTO_COMMENT_LOGS_SCHEMA,
+} from '../services/facebook/autoCommentSchema';
 import { nodeSqliteDriver } from '../fbservice/db/sqliteDriver';
 
 describe('serviceDataPaths', () => {
@@ -88,5 +95,38 @@ describe('openServiceDatabase', () => {
     expect(db.query<any>('SELECT name FROM proxies')).toEqual([{ name: 'p1' }]);
     expect(db.queryOne<any>('SELECT name FROM proxies WHERE id = ?', [999])).toBeUndefined();
     db.close();
+  });
+});
+
+describe('auto comment tables', () => {
+  const insertConfig = (run: (sql: string, p: any[]) => void) =>
+    run('INSERT INTO fb_auto_comment_configs (id, account_id, created_at, updated_at) VALUES (?,?,?,?)', ['c1', 'a1', 1, 1]);
+  const insertJob = (run: (sql: string, p: any[]) => void) =>
+    run('INSERT INTO fb_auto_comment_jobs (id, config_id, account_id, scheduled_at) VALUES (?,?,?,?)', ['j1', 'c1', 'a1', 1]);
+
+  it('service DB accepts config, job and log without an fb_accounts table', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fbsvc-'));
+    const db = openServiceDatabase(path.join(dir, 's.db'), nodeSqliteDriver);
+    insertConfig((s, p) => db.run(s, p));
+    insertJob((s, p) => db.run(s, p));
+    db.run('INSERT INTO fb_auto_comment_logs (id, config_id, group_id, post_id, executed_at) VALUES (?,?,?,?,?)', ['l1', 'c1', 'g', 'p', 1]);
+    expect(db.query('SELECT id FROM fb_auto_comment_jobs')).toHaveLength(1);
+    expect(AUTO_COMMENT_JOBS_SERVICE_SCHEMA).not.toMatch(/fb_accounts/);
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("Deplao's shared DDL is valid SQL and keeps the fb_accounts FK", () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('CREATE TABLE fb_accounts (id TEXT PRIMARY KEY)');
+    db.exec(AUTO_COMMENT_CONFIGS_SCHEMA);
+    db.exec(AUTO_COMMENT_LOGS_SCHEMA);
+    db.exec(AUTO_COMMENT_JOBS_SCHEMA);
+    const run = (s: string, p: any[]) => { db.prepare(s).run(...p); };
+    insertConfig(run);
+    expect(() => insertJob(run)).toThrow(/FOREIGN KEY/);
+    db.exec("INSERT INTO fb_accounts (id) VALUES ('a1')");
+    insertJob(run);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM fb_auto_comment_jobs').get()).toEqual({ n: 1 });
   });
 });
