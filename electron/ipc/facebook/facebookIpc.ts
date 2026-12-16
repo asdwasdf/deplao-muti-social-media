@@ -34,7 +34,7 @@ import { onSystemPower } from '../../../src/utils/startup/systemIdle';
 import { employeeRoutedIpcMain } from '../network/proxyHelper';
 import { tr } from '../../../src/shared/i18n';
 import { encodedLocalMediaUrl } from '../../../src/shared/media/localMediaUrl';
-import { importTemplateImage, resolveTemplateImage, saveGroupPostsJson } from '../../../src/services/facebook/autoCommentFiles';
+import { importTemplateImage, resolveTemplateImage } from '../../../src/services/facebook/autoCommentFiles';
 
 /**
  * Employee mode: `ipcMain.handle` in this file registers handlers wrapped by the employeeChannelRoutes table
@@ -1570,173 +1570,34 @@ export function registerFacebookIpc(): void {
   });
 
   // ─── Auto Comment Handlers ─────────────────────────────────────────────────
+  // Auto Comment runs in the FB Service; until these channels are wired to it they answer that it is not running.
+  const FB_SERVICE_DOWN = { success: false, error: 'FB Service chưa chạy' } as const;
+  for (const channel of [
+    'fb:autoComment:getConfigs',
+    'fb:autoComment:getConfig',
+    'fb:autoComment:saveConfig',
+    'fb:autoComment:deleteConfig',
+    'fb:autoComment:getLogs',
+    'fb:autoComment:runNow',
+    'fb:autoComment:runJob',
+    'fb:autoComment:cancelJob',
+    'fb:autoComment:stopFlow',
+    'fb:autoComment:getJobs',
+    'fb:autoComment:getJobLogs',
+    'fb:autoComment:getQuota',
+    'fb:autoComment:setLimits',
+    'fb:autoComment:getWorkerStatus',
+    'fb:autoComment:checkAccountSession',
+    'fb:autoComment:fetchGroupPosts',
+    'fb:autoComment:startWorker',
+    'fb:autoComment:getStatus',
+    'fb:autoComment:stopWorker',
+  ]) {
+    ipcMain.handle(channel, async () => FB_SERVICE_DOWN);
+  }
 
-  ipcMain.handle('fb:autoComment:getConfigs', async () => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const configs = FacebookAutoCommentService.getInstance().getAllConfigs();
-      return { success: true, configs };
-    } catch (err: any) {
-      return { success: false, configs: [], error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getConfig', async (_event, { id }: { id: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const config = FacebookAutoCommentService.getInstance().getConfig(id);
-      return { success: true, config };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:saveConfig', async (_event, params: any) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const id = FacebookAutoCommentService.getInstance().saveConfig(params);
-      return { success: true, id };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:deleteConfig', async (_event, { id }: { id: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      FacebookAutoCommentService.getInstance().deleteConfig(id);
-      return { success: true };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getLogs', async (_event, { configId, limit }: { configId: string; limit?: number }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const logs = FacebookAutoCommentService.getInstance().getLogs(configId, limit);
-      return { success: true, logs };
-    } catch (err: any) {
-      return { success: false, logs: [], error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:runNow', async (_event, { configId }: { configId: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const result = await FacebookAutoCommentService.getInstance().runNow(configId);
-      if (!result.success) {
-        return { success: false, error: result.errors?.[0] || 'Auto comment chạy thất bại', ...result };
-      }
-      return { success: true, ...result };
-    } catch (err: any) {
-      Logger.error(`[facebookIpc] fb:autoComment:runNow error: ${err.message}\n${err.stack || ''}`);
-      return { success: false, error: err.message };
-    }
-  });
-
-  // ─── New multi-account/job APIs ─────────────────────────────────────────────
-
-  ipcMain.handle('fb:autoComment:runJob', async (_event, { configId }: { configId: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const jobId = await FacebookAutoCommentService.getInstance().runJobNow(configId);
-      return { success: true, jobId: jobId.jobId };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:cancelJob', async (_event, { jobId }: { jobId: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      return FacebookAutoCommentService.getInstance().cancelJob(jobId);
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:stopFlow', async (_event, { configId }: { configId: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      return { success: true, ...FacebookAutoCommentService.getInstance().stopFlow(configId) };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getJobs', async (_event, params: { configId?: string; accountId?: string; limit?: number } = {}) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const jobs = FacebookAutoCommentService.getInstance().getJobs(params || {});
-      return { success: true, jobs };
-    } catch (err: any) {
-      return { success: false, jobs: [], error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getJobLogs', async (_event, { jobId, limit }: { jobId: string; limit?: number }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const logs = FacebookAutoCommentService.getInstance().getJobLogs(jobId, limit);
-      return { success: true, logs };
-    } catch (err: any) {
-      return { success: false, logs: [], error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getQuota', async (_event, { accountId }: { accountId: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      return { success: true, quota: FacebookAutoCommentService.getInstance().getQuota(String(accountId || '')) };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:setLimits', async (_event, { accountId, limits }: { accountId: string; limits: Record<string, number> }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      return { success: true, limits: FacebookAutoCommentService.getInstance().setLimits(String(accountId || ''), limits || {}) };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getWorkerStatus', async () => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      return { success: true, status: FacebookAutoCommentService.getInstance().getWorkerStatus() };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:checkAccountSession', async (_event, { accountId }: { accountId: string }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const result = await FacebookAutoCommentService.getInstance().checkAccountSession(accountId);
-      return { success: true, ...result };
-    } catch (err: any) {
-      return { success: false, state: 'unknown', error: err.message };
-    }
-  });
-
-  /** "Kiểm tra bài mới trong group": fetch a group's posts with the account's session and save them as JSON in Downloads. */
-  ipcMain.handle('fb:autoComment:fetchGroupPosts', async (_event, params: {
-    accountId: string; groupId: string; limit: number; feedType?: 'relevant' | 'recent_activity' | 'new_posts';
-  }) => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const result = await FacebookAutoCommentService.getInstance().fetchGroupPostsForVerification(
-        resolveInternalId(params.accountId), params.groupId, params.limit, params.feedType,
-      );
-      return { success: true, ...(await saveGroupPostsJson(result, app.getPath('downloads'))) };
-    } catch (err: any) {
-      Logger.error(`[facebookIpc] fb:autoComment:fetchGroupPosts error: ${err?.message || err}`);
-      return { success: false, error: err?.message || String(err) };
-    }
-  });
+  /** Template images stay in the current workspace's media folder (DB keeps the relative path). */
+  const autoCommentImageDir = () => path.join(FileStorageService.getBaseDir(), 'auto-comment-images');
 
   /** Image of a comment template: the user picks a file, a copy goes into the managed folder (DB keeps the relative path). */
   ipcMain.handle('fb:autoComment:selectTemplateImage', async (event) => {
@@ -1749,8 +1610,7 @@ export function registerFacebookIpc(): void {
       };
       const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
       if (picked.canceled || !picked.filePaths[0]) return { success: false, canceled: true };
-      const { getAutoCommentImageDir } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const dest = await importTemplateImage(picked.filePaths[0], getAutoCommentImageDir());
+      const dest = await importTemplateImage(picked.filePaths[0], autoCommentImageDir());
       return {
         success: true,
         attachment: { file_path: FileStorageService.toRelativePath(dest), preview_url: encodedLocalMediaUrl(dest) },
@@ -1762,40 +1622,10 @@ export function registerFacebookIpc(): void {
 
   ipcMain.handle('fb:autoComment:getTemplateImagePreview', async (_event, { filePath }: { filePath: string }) => {
     try {
-      const { getAutoCommentImageDir } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      const absolutePath = await resolveTemplateImage(FileStorageService.resolveAbsolutePath(filePath), getAutoCommentImageDir());
+      const absolutePath = await resolveTemplateImage(FileStorageService.resolveAbsolutePath(filePath), autoCommentImageDir());
       return { success: true, preview_url: encodedLocalMediaUrl(absolutePath) };
     } catch (err: any) {
       return { success: false, error: err?.message || String(err) };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:startWorker', async () => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      FacebookAutoCommentService.getInstance().start();
-      return { success: true };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getStatus', async () => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      return { success: true, status: FacebookAutoCommentService.getInstance().getStatus() };
-    } catch (err: any) {
-      return { success: false, error: err.message };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:stopWorker', async () => {
-    try {
-      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
-      FacebookAutoCommentService.getInstance().stop();
-      return { success: true };
-    } catch (err: any) {
-      return { success: false, error: err.message };
     }
   });
 
