@@ -13,5 +13,6 @@ describe('FB Service import graph', () => {
     }
     expect(() => require('../fbservice/app/ServiceApp')).not.toThrow();
     expect(() => require('../fbservice/http/ApiServer')).not.toThrow();
+    expect(() => require('../fbservice/main')).not.toThrow();
   });
 });

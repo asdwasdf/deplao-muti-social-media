@@ -12,7 +12,7 @@ import { configureAccountDevice } from '../../services/facebook/accountDevice';
 import { createAccountBrowserService, type AccountBrowserService } from '../../services/facebook/AccountBrowserService';
 import { BrowserLoginService, type BrowserLoginEvent } from '../../services/facebook/BrowserLoginService';
 import { toRendererLoginEvent } from '../../services/facebook/browserLoginSave';
-import { FacebookAutoCommentService, type AutoCommentEvent } from '../../services/facebook/FacebookAutoCommentService';
+import { FacebookAutoCommentService, recoverInterruptedAutoCommentJobs, type AutoCommentEvent } from '../../services/facebook/FacebookAutoCommentService';
 import { importTemplateImage, resolveTemplateImage } from '../../services/facebook/autoCommentFiles';
 import { fetchBasicProfileFromHome, fetchFBHomepage } from '../../services/facebook/FacebookSession';
 import { getChromiumMajor, knownChromiumMajor } from '../../services/facebook/browserProfile/chromiumVersion';
@@ -267,6 +267,8 @@ export function createServiceApp(opts: ServiceAppOptions): ServiceApp {
     async stop() {
       autoComment.stop();
       await browser.closeAll().catch(() => {});
+      // Nothing is running any more: leave no job 'running'/'pending' behind
+      try { recoverInterruptedAutoCommentJobs(db); } catch { /* db already closed */ }
       try { db.close(); } catch { /* already closed */ }
     },
     runningJobs: () => autoComment.getWorkerStatus().runningCount,
