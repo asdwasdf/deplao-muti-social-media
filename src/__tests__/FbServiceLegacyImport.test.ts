@@ -1,4 +1,7 @@
+jest.mock('../utils/Logger', () => ({ __esModule: true, default: { log: () => {}, info: () => {}, warn: () => {}, error: () => {} } }));
+
 import * as fs from 'fs';
+import { EventEmitter } from 'events';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
@@ -7,6 +10,7 @@ import { openServiceDatabase, type SqlStore } from '../fbservice/db/ServiceDatab
 import { nodeSqliteDriver } from '../fbservice/db/sqliteDriver';
 import { importLegacyAutoComment } from '../fbservice/app/legacyImport';
 import { collectLegacyBundle, runLegacyImportOnce } from '../../electron/fbservice/legacyBundle';
+import { createLegacyImportRunner, type RuntimeWorkspace } from '../../electron/fbservice/legacyImportRunner';
 import { AUTO_COMMENT_CONFIGS_SCHEMA, AUTO_COMMENT_JOBS_SCHEMA, AUTO_COMMENT_LOGS_SCHEMA } from '../services/facebook/autoCommentSchema';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
@@ -199,5 +203,82 @@ describe('runLegacyImportOnce chunking and partial failure', () => {
     expect(src.getSetting('fbservice_autocomment_imported')).toBe('1');
     expect(svc.queryOne<any>('SELECT COUNT(*) n FROM fb_auto_comment_logs')!.n).toBe(1201);
     expect(svc.queryOne<any>('SELECT COUNT(*) n FROM fb_auto_comment_configs')!.n).toBe(2);
+  });
+});
+
+describe('legacy import runner (workspace switch / stopped service)', () => {
+  const FLAG = 'fbservice_autocomment_imported';
+
+  function fakeManager(state: string) {
+    const m: any = new EventEmitter();
+    m.state = state;
+    m.ensureRunning = jest.fn(async () => { throw new Error('the runner must never start the service'); });
+    m.status = () => ({ state: m.state });
+    m.call = jest.fn(async () => ({}));
+    m.client = jest.fn(() => ({ call: m.call }));
+    m.setState = (s: string) => { m.state = s; m.emit('status', { state: s }); };
+    return m;
+  }
+
+  /** Like DatabaseService.getInstance(): always the DB of the workspace running right now. */
+  function workspaces() {
+    const dbs: Record<string, ReturnType<typeof deplaoDb>> = { A: deplaoDb(), B: deplaoDb() };
+    seed(dbs.A); seed(dbs.B);
+    const w = { active: 'A' };
+    const follow = {
+      run: (q: string, p?: any[]) => dbs[w.active].run(q, p),
+      query: (q: string, p?: any[]) => dbs[w.active].query(q, p),
+      queryOne: (q: string, p?: any[]) => dbs[w.active].queryOne(q, p),
+      getSetting: (k: string) => dbs[w.active].getSetting(k),
+      setSetting: (k: string, v: string) => dbs[w.active].setSetting(k, v),
+    } as SqlStore;
+    const runtime = (): RuntimeWorkspace => ({ id: w.active, db: follow, dbPath: `/ws/${w.active}.db`, imageDir });
+    const isCurrent = (id: string, dbPath: string) => w.active === id && `/ws/${w.active}.db` === dbPath;
+    return { dbs, w, runtime, isCurrent };
+  }
+
+  it('a stopped service is never started by a workspace switch; the import waits until it runs again', async () => {
+    const { dbs, runtime, isCurrent } = workspaces();
+    const manager = fakeManager('stopped');
+    const trigger = createLegacyImportRunner({ manager, runtime, isCurrent });
+    await trigger();
+    expect(manager.ensureRunning).not.toHaveBeenCalled();
+    expect(manager.call).not.toHaveBeenCalled();
+    expect(dbs.A.getSetting(FLAG)).toBeNull();
+    manager.setState('running'); // the user starts it again
+    await new Promise((r) => setTimeout(r, 50)); // the deferred import runs by itself
+    expect(manager.call).toHaveBeenCalled();
+    expect(dbs.A.getSetting(FLAG)).toBe('1');
+    expect(manager.ensureRunning).not.toHaveBeenCalled();
+  });
+
+  it('checks the flag before anything else', async () => {
+    const { dbs, runtime, isCurrent } = workspaces();
+    dbs.A.setSetting(FLAG, '1');
+    const manager = fakeManager('running');
+    await createLegacyImportRunner({ manager, runtime, isCurrent })();
+    expect(manager.client).not.toHaveBeenCalled();
+    expect(manager.call).not.toHaveBeenCalled();
+  });
+
+  it('a workspace switch during the import never flags the other workspace', async () => {
+    const { dbs, w, runtime, isCurrent } = workspaces();
+    const manager = fakeManager('running');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    manager.call.mockImplementationOnce(async () => { await gate; return {}; });
+    const trigger = createLegacyImportRunner({ manager, runtime, isCurrent });
+    const run = trigger();
+    await new Promise((r) => setTimeout(r, 10));
+    w.active = 'B'; // switched while A's RPC is awaited
+    release();
+    await run;
+    expect(dbs.B.getSetting(FLAG)).toBeNull();
+    expect(dbs.A.getSetting(FLAG)).toBeNull();
+    // Back on A: imported (idempotent on the service side) and flagged in A only
+    w.active = 'A';
+    await trigger();
+    expect(dbs.A.getSetting(FLAG)).toBe('1');
+    expect(dbs.B.getSetting(FLAG)).toBeNull();
   });
 });

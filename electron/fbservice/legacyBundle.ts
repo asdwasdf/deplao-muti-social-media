@@ -89,13 +89,16 @@ export function collectLegacyBundle(db: SqlStore, workspaceId: string, imageDir:
 /**
  * Sends the workspace's flows to the FB Service once. The flag is written only after every call succeeds;
  * the service import is idempotent, so a failed run is simply retried.
+ * `stillCurrent` is checked right before the flag is written: when `db` now points at another workspace
+ * (switched while the RPCs were awaited) nothing is written and the result is 'aborted' (retried later).
  */
 export async function runLegacyImportOnce(
   db: SqlStore,
   workspaceId: string,
   imageDir: string,
   client: LegacyClient,
-): Promise<'done' | 'skipped'> {
+  opts: { stillCurrent?: () => boolean } = {},
+): Promise<'done' | 'skipped' | 'aborted'> {
   if (db.getSetting(LEGACY_IMPORTED_SETTING) === '1') return 'skipped';
   const bundle = collectLegacyBundle(db, workspaceId, imageDir);
   if (bundle.configs.length === 0) return 'skipped';
@@ -110,6 +113,7 @@ export async function runLegacyImportOnce(
   for (const logs of chunk(bundle.logs)) calls.push({ workspaceId, configs: [], logs, jobs: [], images: [] });
   for (const b of calls) await client.call('legacy.importAutoComment', b, 120_000);
 
+  if (opts.stillCurrent && !opts.stillCurrent()) return 'aborted';
   db.setSetting(LEGACY_IMPORTED_SETTING, '1');
   return 'done';
 }
