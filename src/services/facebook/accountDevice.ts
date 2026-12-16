@@ -77,6 +77,17 @@ export function createAccountDeviceResolver(deps: AccountDeviceDeps) {
 
 let defaultResolver: ReturnType<typeof createAccountDeviceResolver> | null = null;
 
+/**
+ * Replaces the default resolver's dependencies. Used by hosts without Electron/WorkspaceManager (the FB Service);
+ * Deplao never calls it and keeps the lazy default below.
+ */
+export function configureAccountDevice(opts: { profilesRoot: () => string; chromeMajor?: () => number | null }): void {
+  defaultResolver = createAccountDeviceResolver({
+    profilesRoot: opts.profilesRoot,
+    chromeMajor: opts.chromeMajor ?? (() => null),
+  });
+}
+
 function resolver() {
   if (!defaultResolver) {
     defaultResolver = createAccountDeviceResolver({

@@ -63,3 +63,15 @@ describe('recorded client hints', () => {
     expect(readOrCreateDevice(dir, 152, [], 'Linux').secChUa).toBeUndefined();
   });
 });
+
+describe('configureAccountDevice', () => {
+  test('replaces the default resolver deps so the device lives under the configured root', () => {
+    const { configureAccountDevice, fbUserAgent } = require('../services/facebook/accountDevice');
+    const root = tmpRoot();
+    const profilesRoot = jest.fn(() => root);
+    configureAccountDevice({ profilesRoot, chromeMajor: () => 151 });
+    const ua = fbUserAgent('c_user=333; xs=1');
+    expect(profilesRoot).toHaveBeenCalled();
+    expect(readDevice(path.join(root, '333'))!.userAgent).toBe(ua);
+  });
+});
