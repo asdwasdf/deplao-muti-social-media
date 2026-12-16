@@ -20,6 +20,8 @@ import {
   signOutFacebookAccount,
   startFacebookWakeReconnect,
 } from '../ipc/facebook/facebookIpc';
+import Logger from '../../src/utils/Logger';
+import { FbServiceManager } from '../fbservice/FbServiceManager';
 import { tr } from '../../src/shared/i18n';
 import { whatsappRuntime } from '../../src/services/whatsapp/whatsappRuntime';
 import { instagramRuntime } from '../../src/services/instagram/instagramRuntime';
@@ -81,6 +83,10 @@ const facebookRuntime: ChannelRuntime = {
   // Auto Comment no longer runs in Deplao: its worker lives in the FB Service.
   startWatchdogs: () => {
     startFacebookWakeReconnect();
+    // Non-blocking: launch or attach to the background FB Service; Deplao works without it.
+    FbServiceManager.getInstance().ensureRunning().catch(err => {
+      Logger.error(`[FbService] Failed to start: ${err?.message || err}`);
+    });
   },
   isOnline: facebookConnected,
   // Same path as before the registry (LoginService.disconnectUser).

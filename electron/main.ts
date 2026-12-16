@@ -50,6 +50,7 @@ import FileStorageService from '../src/services/file/FileStorageService';
 import TrackingService from '../src/services/tracking/TrackingService';
 import { SHOW_DEV_TOOLS, IS_DEV_BUILD } from '../src/configs/app/BuildConfig';
 import Logger from '../src/utils/Logger';
+import { FbServiceManager } from './fbservice/FbServiceManager';
 import { armStartupSettleFallback, settleWhenMainIdle } from '../src/utils/startup/startupSettle';
 import { startMainThreadWatchdog } from '../src/utils/startup/mainThreadWatchdog';
 import { noteSystemPower, onSystemPower, startWakeWatch } from '../src/utils/startup/systemIdle';
@@ -1908,8 +1909,11 @@ app.whenReady().then(async () => {
   });
 
   // IPC from the renderer: install and restart
-  ipcMain.on('update:install', () => {
-    if (!isDev) autoUpdater.quitAndInstall(false, true);
+  ipcMain.on('update:install', async () => {
+    if (isDev) return;
+    // The FB Service outlives Deplao, so it must be stopped explicitly before the installer replaces its files.
+    try { await FbServiceManager.getInstance().stop(); } catch (e: any) { Logger.warn(`[main] FB Service stop before update failed: ${e?.message || e}`); }
+    autoUpdater.quitAndInstall(false, true);
   });
 });
 
