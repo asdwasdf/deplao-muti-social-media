@@ -208,3 +208,20 @@ test('worker start/stop are reported as events', () => {
     { type: 'worker', running: false },
   ]);
 });
+
+test('getQuota counts only usage inside the current batch window, not earlier today', () => {
+  const { service, db } = setup();
+  const now = new Date(2026, 11, 15, 12, 0).getTime(); // batch 10:00-15:00
+  const at = (h: number, m = 0) => new Date(2026, 11, 15, h, m).getTime();
+  service.setLimits('acc-a', { batchHours: 5, batchLimit: 2 });
+  const add = (count: number, ts: number) => db.run(
+    'INSERT INTO fb_auto_comment_usage (account_id, comment_count, posted_at) VALUES (?, ?, ?)', ['acc-a', count, ts]);
+  add(5, at(8));
+  expect(service.getQuota('acc-a', now)).toMatchObject({ batchUsed: 0, remaining: 2 });
+  add(1, at(10, 30));
+  add(1, at(11));
+  const q = service.getQuota('acc-a', now);
+  expect(q.remaining).toBe(0);
+  expect(q.batchUsed).toBe(2);
+  expect(q).not.toHaveProperty('dayUsed');
+});

@@ -1,5 +1,5 @@
 /**
- * Per-account record of posted Auto Comment comments, used for the daily / batch limits.
+ * Per-account record of posted Auto Comment comments, used for the batch limit.
  * Deliberately not tied to a flow (no config_id, no FK): deleting a flow or moving it to
  * another account must not reset or transfer what an account already posted today.
  * Functions take query callbacks so they work with DatabaseService and are testable in isolation.

@@ -1,7 +1,7 @@
 /**
- * Daily + per-batch comment limits for one Facebook account (Auto Comment screen).
- * Shows today's and the current batch's usage, a timeline of the day's batches,
- * and lets the user edit the three limits.
+ * Per-batch comment limit for one Facebook account (Auto Comment screen).
+ * Shows the current batch's usage, a timeline of the day's batches,
+ * and lets the user edit "N comment mỗi M tiếng".
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import ipc, { type AutoCommentLimitsDto } from '@/lib/ipc';
@@ -10,7 +10,6 @@ import { batchSegments, formatHHMM, limitStatus, type AutoCommentQuotaView, type
 const TONE: Record<LimitTone, { pill: string; dot: string; bar: string }> = {
   ok: { pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500', bar: 'bg-[#2563EB]' },
   wait: { pill: 'bg-amber-50 text-amber-700 ring-amber-200', dot: 'bg-amber-500', bar: 'bg-amber-500' },
-  done: { pill: 'bg-rose-50 text-rose-700 ring-rose-200', dot: 'bg-rose-500', bar: 'bg-rose-500' },
   paused: { pill: 'bg-slate-100 text-slate-600 ring-slate-200', dot: 'bg-slate-400', bar: 'bg-slate-400' },
 };
 
@@ -65,7 +64,7 @@ export default function CommentLimitCard({ accountId, refreshSignal, onQuota, on
 }) {
   const [quota, setQuota] = useState<AutoCommentQuotaView | null>(null);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState({ dailyLimit: '', batchLimit: '', batchHours: '' });
+  const [draft, setDraft] = useState({ batchLimit: '', batchHours: '' });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -93,7 +92,6 @@ export default function CommentLimitCard({ accountId, refreshSignal, onQuota, on
   const startEdit = () => {
     if (!quota) return;
     setDraft({
-      dailyLimit: String(quota.limits.dailyLimit),
       batchLimit: String(quota.limits.batchLimit),
       batchHours: String(quota.limits.batchHours),
     });
@@ -103,12 +101,11 @@ export default function CommentLimitCard({ accountId, refreshSignal, onQuota, on
 
   const save = async () => {
     const limits: Partial<AutoCommentLimitsDto> = {
-      dailyLimit: Number(draft.dailyLimit),
       batchLimit: Number(draft.batchLimit),
       batchHours: Number(draft.batchHours),
     };
     if (Object.values(draft).some((v) => v.trim() === '')) {
-      setError('Nhập đủ 3 ô');
+      setError('Nhập đủ 2 ô');
       return;
     }
     setSaving(true);
@@ -165,8 +162,7 @@ export default function CommentLimitCard({ accountId, refreshSignal, onQuota, on
         )}
       </header>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-4">
-        <Meter label="Hôm nay" used={quota.dayUsed} limit={quota.limits.dailyLimit} barCls={quota.dayRemaining === 0 ? TONE.done.bar : TONE.ok.bar} />
+      <div className="grid grid-cols-1 gap-x-8 gap-y-4">
         <Meter label="Đợt này" sub={batchLabel} used={quota.batchUsed} limit={quota.limits.batchLimit} barCls={quota.batchRemaining === 0 ? TONE.wait.bar : TONE.ok.bar} />
       </div>
 
@@ -199,13 +195,17 @@ export default function CommentLimitCard({ accountId, refreshSignal, onQuota, on
 
       {editing && (
         <div className="mt-5 pt-5 border-t border-[#F1F5F9]">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <NumberField label="Giới hạn ngày" hint="0 = tạm dừng tài khoản" value={draft.dailyLimit} min={0}
-              onChange={(v) => setDraft((d) => ({ ...d, dailyLimit: v }))} />
-            <NumberField label="Tối đa mỗi đợt" hint="comment trong một đợt" value={draft.batchLimit} min={0}
-              onChange={(v) => setDraft((d) => ({ ...d, batchLimit: v }))} />
-            <NumberField label="Độ dài mỗi đợt (giờ)" hint="1 – 24 tiếng" value={draft.batchHours} min={1} max={24}
-              onChange={(v) => setDraft((d) => ({ ...d, batchHours: v }))} />
+          <div className="flex items-end gap-3 flex-wrap">
+            <div className="w-28">
+              <NumberField label="Số comment" hint="0 = tạm dừng" value={draft.batchLimit} min={0}
+                onChange={(v) => setDraft((d) => ({ ...d, batchLimit: v }))} />
+            </div>
+            <span className="pb-[26px] text-sm text-[#334155]">comment mỗi</span>
+            <div className="w-28">
+              <NumberField label="Số tiếng" hint="1 – 24 tiếng" value={draft.batchHours} min={1} max={24}
+                onChange={(v) => setDraft((d) => ({ ...d, batchHours: v }))} />
+            </div>
+            <span className="pb-[26px] text-sm text-[#334155]">tiếng</span>
           </div>
           {error && <p className="mt-3 text-xs text-rose-600" role="alert">{error}</p>}
           <div className="mt-4 flex justify-end gap-2">

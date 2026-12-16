@@ -864,7 +864,7 @@ export const AutoCommentView: React.FC = () => {
                       {formCommentsPerPost > 1 && <> × {formCommentsPerPost} comment</>}.
                     </p>
                     <p className="text-[#64748B]">
-                      Dùng ~{Math.min(perBatch, formLimits.batchLimit)}/{formLimits.batchLimit} comment mỗi đợt {formLimits.batchHours} tiếng, tối đa {formLimits.dailyLimit}/ngày.
+                      Dùng ~{Math.min(perBatch, formLimits.batchLimit)}/{formLimits.batchLimit} comment mỗi đợt {formLimits.batchHours} tiếng.
                       Đổi giới hạn ở màn danh sách (Chỉnh giới hạn).
                     </p>
                   </div>
@@ -1239,8 +1239,8 @@ export const AutoCommentView: React.FC = () => {
                       <div className="mb-3 px-3 py-2 rounded-lg bg-amber-50 text-amber-800 text-xs flex items-center gap-3 flex-wrap">
                         <span className="flex-1 min-w-[240px]">
                           {fit.binding
-                            ? <>Lịch này lệch với giới hạn: cần ~{fit.binding === 'batch' ? `${fit.perBatch} comment/đợt, giới hạn ${quota.limits.batchLimit}` : `${fit.perDay} comment/ngày, giới hạn ${quota.limits.dailyLimit}`}. Job sẽ dồn comment đầu {fit.binding === 'batch' ? 'đợt' : 'ngày'} rồi đứng chờ.</>
-                            : <>Lịch này chưa dùng hết giới hạn hiện tại ({quota.limits.batchLimit}/đợt, {quota.limits.dailyLimit}/ngày).</>}
+                            ? <>Lịch này lệch với giới hạn: cần ~{fit.perBatch} comment/đợt, giới hạn {quota.limits.batchLimit}. Job sẽ dồn comment đầu đợt rồi đứng chờ.</>
+                            : <>Lịch này chưa dùng hết giới hạn hiện tại ({quota.limits.batchLimit}/đợt).</>}
                         </span>
                         <button
                           onClick={() => replanFlows([config], quota.limits)}

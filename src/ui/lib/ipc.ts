@@ -49,7 +49,6 @@ export type { EmployeeBossUrlChangedPayload, RelayTunnelStatus };
 /** relay:probeBossAddress: probes the owner's machine address (DNS + GET /api/health, sends no token). */
 /** Auto Comment limits per Facebook account (mirror of services/facebook/autoCommentQuota). */
 export interface AutoCommentLimitsDto {
-  dailyLimit: number;
   batchHours: number;
   batchLimit: number;
 }
@@ -1322,7 +1321,6 @@ declare global {
           success: boolean;
           quota?: {
             limits: AutoCommentLimitsDto;
-            dayUsed: number; dayRemaining: number;
             batchUsed: number; batchRemaining: number;
             batchStart: number; batchEnd: number;
             remaining: number;

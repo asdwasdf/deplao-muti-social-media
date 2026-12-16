@@ -40,7 +40,6 @@ import {
   limitsSettingKey,
   parseLimits,
   quotaBlockMessage,
-  startOfLocalDay,
   validateLimits,
 } from './autoCommentQuota';
 import { commentUsageSince, pruneCommentUsage, recordCommentUsage } from './autoCommentUsageStore';
@@ -220,7 +219,7 @@ export class FacebookAutoCommentService {
     this.workerTimer = setTimeout(() => this.tick(), minMs);
   }
 
-  /** Only today's and the current batch's usage is ever read; keep two days, pruned at most once a day. */
+  /** Only the current batch's usage is ever read; keep two days, pruned at most once a day. */
   private pruneUsageDaily(): void {
     const now = this.now();
     if (this.lastPruneAt && now - this.lastPruneAt < 86_400_000) return;
@@ -268,7 +267,7 @@ export class FacebookAutoCommentService {
       if (!config.account_id) continue;
       const health = this.accountHealth(config.account_id);
       if (health === undefined || health === 'cookie_missing') continue;
-      // Not enough daily / batch quota for one post of this flow: wait for the next batch or day
+      // Not enough batch quota for one post of this flow: wait for the next batch
       // (no job row, no feed fetch).
       if (!fitsQuota(this.getQuota(config.account_id), commentsPerPost(config))) continue;
 
@@ -474,7 +473,7 @@ export class FacebookAutoCommentService {
 
   // ─── Status / read APIs ────────────────────────────────────────────────────
 
-  // ─── Daily / batch comment limits (per Facebook account) ───────────────────
+  // ─── Batch comment limit (per Facebook account) ───────────────────
 
   getLimits(accountId: string): AutoCommentLimits {
     return parseLimits(this.db.getSetting(limitsSettingKey(accountId)));
@@ -493,7 +492,6 @@ export class FacebookAutoCommentService {
     const queryOne = (sql: string, params: any[]) => db.queryOne<any>(sql, params);
     return buildQuotaFromCounts(
       limits,
-      commentUsageSince(queryOne, accountId, startOfLocalDay(now)),
       commentUsageSince(queryOne, accountId, window.start),
       window,
     );

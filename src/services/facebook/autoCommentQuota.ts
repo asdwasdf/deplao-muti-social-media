@@ -1,26 +1,23 @@
 /**
- * Auto Comment quota: per Facebook account, a daily limit and a per-batch limit.
+ * Auto Comment quota: per Facebook account, a per-batch limit.
  * Batches are fixed windows of `batchHours` starting at local midnight; unused
  * batch quota does not carry over. Pure functions only (tested in isolation).
  */
 
 export interface AutoCommentLimits {
-  dailyLimit: number;
   batchHours: number;
   batchLimit: number;
 }
 
-export const DEFAULT_AUTO_COMMENT_LIMITS: AutoCommentLimits = { dailyLimit: 100, batchHours: 5, batchLimit: 20 };
+export const DEFAULT_AUTO_COMMENT_LIMITS: AutoCommentLimits = { batchHours: 5, batchLimit: 20 };
 
 export interface AutoCommentQuota {
   limits: AutoCommentLimits;
-  dayUsed: number;
-  dayRemaining: number;
   batchUsed: number;
   batchRemaining: number;
   batchStart: number;
   batchEnd: number;
-  /** min(dayRemaining, batchRemaining): comments that may still be posted now. */
+  /** Comments that may still be posted now (equals batchRemaining). */
   remaining: number;
 }
 
@@ -47,7 +44,6 @@ export function parseLimits(raw: string | null | undefined): AutoCommentLimits {
   if (!obj || typeof obj !== 'object') obj = {};
   const d = DEFAULT_AUTO_COMMENT_LIMITS;
   return {
-    dailyLimit: asLimit(obj.dailyLimit) ?? d.dailyLimit,
     batchHours: asHours(obj.batchHours) ?? d.batchHours,
     batchLimit: asLimit(obj.batchLimit) ?? d.batchLimit,
   };
@@ -63,7 +59,6 @@ export function validateLimits(input: Partial<AutoCommentLimits>): AutoCommentLi
     return v;
   };
   return {
-    dailyLimit: pick('dailyLimit', asLimit),
     batchHours: pick('batchHours', asHours),
     batchLimit: pick('batchLimit', asLimit),
   };
@@ -99,11 +94,10 @@ export function sumPostedComments(rows: LogRow[]): number {
 
 export function buildQuota(
   limits: AutoCommentLimits,
-  dayRows: LogRow[],
   batchRows: LogRow[],
   window: { start: number; end: number },
 ): AutoCommentQuota {
-  return buildQuotaFromCounts(limits, sumPostedComments(dayRows), sumPostedComments(batchRows), window);
+  return buildQuotaFromCounts(limits, sumPostedComments(batchRows), window);
 }
 
 /** Comments posted on each post by a flow: configured count capped by non-empty templates, at least 1. */
@@ -116,21 +110,17 @@ export function commentsPerPost(config: { comments: string[]; comment_count_per_
 
 export function buildQuotaFromCounts(
   limits: AutoCommentLimits,
-  dayUsed: number,
   batchUsed: number,
   window: { start: number; end: number },
 ): AutoCommentQuota {
-  const dayRemaining = Math.max(0, limits.dailyLimit - dayUsed);
   const batchRemaining = Math.max(0, limits.batchLimit - batchUsed);
   return {
     limits,
-    dayUsed,
-    dayRemaining,
     batchUsed,
     batchRemaining,
     batchStart: window.start,
     batchEnd: window.end,
-    remaining: Math.min(dayRemaining, batchRemaining),
+    remaining: batchRemaining,
   };
 }
 
@@ -144,8 +134,5 @@ function hhmm(ts: number): string {
 }
 
 export function quotaBlockMessage(q: AutoCommentQuota): string {
-  if (q.dayRemaining <= q.batchRemaining) {
-    return `Đã đạt giới hạn ngày (${q.dayUsed}/${q.limits.dailyLimit})`;
-  }
   return `Đã đạt giới hạn đợt (${q.batchUsed}/${q.limits.batchLimit}), đợt sau lúc ${hhmm(q.batchEnd)}`;
 }
