@@ -4,6 +4,8 @@ import * as path from 'path';
 import { parseBootstrap, type Bootstrap } from './core/bootstrap';
 import { serviceDataPaths, type ServiceDataPaths } from './core/paths';
 import { createSecretBox } from './core/SecretBox';
+import { acquireInstanceLock, type InstanceLock } from './core/instanceLock';
+import { betterSqliteDriver, type SqliteDriver } from './db/sqliteDriver';
 
 export const EXIT_ALREADY_RUNNING = 3;
 /** Whole graceful shutdown, kept under Deplao's 8 s window before it escalates. */
@@ -95,6 +97,8 @@ function readFirstLine(): Promise<string> {
 export interface RunServiceOverrides {
   /** Test seam: replaces createServiceApp. */
   createServiceApp?: typeof import('./app/ServiceApp').createServiceApp;
+  /** Test seam: SQLite driver for the single-instance lock (plain Jest cannot load better-sqlite3). */
+  lockDriver?: SqliteDriver;
 }
 
 /** Runs the service until stopped; resolves to an exit code only for the "already running" case. Rejects (after cleanup) if startup fails. */
@@ -103,12 +107,30 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
   fs.mkdirSync(paths.root, { recursive: true });
   const log = teeToLog(paths.log);
 
-  const existing = readLock(paths.lock);
-  if (existing && existing.pid !== process.pid && pidAlive(existing.pid) && await healthAnswers(existing.port, bootstrap.token)) {
-    slog(`[FbService] already running (pid ${existing.pid})`);
+  // The OS lock is the authority: without it this process never opens the main DB, starts the worker or writes service.json.
+  // A hung or token-rejecting instance still holds it, so a second service can never start beside it.
+  let instanceLock: InstanceLock | null;
+  try {
+    instanceLock = acquireInstanceLock(paths.instanceLock, overrides.lockDriver ?? betterSqliteDriver);
+  } catch (err) {
+    slog(`[FbService] cannot take the instance lock: ${(err as any)?.message || err}`);
+    await log.close();
+    throw err;
+  }
+  if (!instanceLock) {
+    slog('[FbService] already running (instance lock held by another process)');
     await log.close();
     return EXIT_ALREADY_RUNNING;
   }
+  // Extra fast path: a healthy service from a build without the OS lock
+  const existing = readLock(paths.lock);
+  if (existing && existing.pid !== process.pid && pidAlive(existing.pid) && await healthAnswers(existing.port, bootstrap.token)) {
+    slog(`[FbService] already running (pid ${existing.pid})`);
+    instanceLock.release();
+    await log.close();
+    return EXIT_ALREADY_RUNNING;
+  }
+  const heldLock = instanceLock;
 
   const { createServiceApp } = await import('./app/ServiceApp');
   const { createApiServer } = await import('./http/ApiServer');
@@ -124,6 +146,7 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
   const exitNow = (code: number) => {
     if (exited) return;
     exited = true;
+    heldLock.release(); // the OS would drop it at exit anyway; explicit for in-process callers
     process.exit(code);
   };
   // A second signal while already stopping means "now": Deplao escalates when the graceful stop takes too long
@@ -192,6 +215,7 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
     process.off('SIGINT', sigInt);
     process.off('uncaughtException', onUncaught);
     process.off('unhandledRejection', onRejection);
+    heldLock.release();
     await log.close();
     throw err;
   }

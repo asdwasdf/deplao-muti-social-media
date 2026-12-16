@@ -7,6 +7,8 @@ export interface ServiceDataPaths {
   images: string;
   posts: string;
   lock: string;
+  /** OS-held single-instance lock (SQLite exclusive lock); service.json only says where the holder listens. */
+  instanceLock: string;
   log: string;
 }
 
@@ -19,6 +21,7 @@ export function serviceDataPaths(root: string): ServiceDataPaths {
     images: path.join(root, 'auto-comment-images'),
     posts: path.join(root, 'group-posts'),
     lock: path.join(root, 'service.json'),
+    instanceLock: path.join(root, 'service.lock.db'),
     log: path.join(root, 'fb-service.log'),
   };
 }

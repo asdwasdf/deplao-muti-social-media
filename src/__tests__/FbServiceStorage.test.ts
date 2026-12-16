@@ -24,6 +24,7 @@ describe('serviceDataPaths', () => {
       images: path.join('/data/fb-service', 'auto-comment-images'),
       posts: path.join('/data/fb-service', 'group-posts'),
       lock: path.join('/data/fb-service', 'service.json'),
+      instanceLock: path.join('/data/fb-service', 'service.lock.db'),
       log: path.join('/data/fb-service', 'fb-service.log'),
     });
   });
