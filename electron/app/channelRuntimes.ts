@@ -78,12 +78,9 @@ const facebookRuntime: ChannelRuntime = {
   channels: ['facebook'],
   reconnectAll: () => reconnectAllFBAccounts(),
   // Facebook accounts reconnect right after the computer wakes up, not after their MQTT backoff.
-  // The Auto Comment worker is started here too (loaded lazily, after the renderer is visible).
+  // Auto Comment no longer runs in Deplao: its worker lives in the FB Service.
   startWatchdogs: () => {
     startFacebookWakeReconnect();
-    import('../../src/services/facebook/FacebookAutoCommentService')
-      .then(({ FacebookAutoCommentService }) => FacebookAutoCommentService.getInstance().start())
-      .catch((err: any) => console.error('[main] FacebookAutoCommentService error:', err?.message));
   },
   isOnline: facebookConnected,
   // Same path as before the registry (LoginService.disconnectUser).

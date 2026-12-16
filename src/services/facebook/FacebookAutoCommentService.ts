@@ -11,20 +11,21 @@
  * Manual + scheduled cùng đi qua enqueueJob → cùng lock → chống duplicate.
  */
 
-import DatabaseService from '../database/DatabaseService';
-import FacebookService from './FacebookService';
-import AccountBrowserService from './AccountBrowserService';
+import type { AccountBrowserService } from './AccountBrowserService';
 import { countGroupPostLinks, renderGroupFeed } from './BrowserDebugService';
 import { withBrowserCommenter, type BrowserCommenter } from './autoCommentBrowser';
-import { secureGet } from '../secure/SecureSettingsService';
+import { saveGroupPostsJson } from './autoCommentFiles';
+import type { SqlStore } from '../../fbservice/db/ServiceDatabase';
+import { SessionError, type SeedingSession, type SessionProvider } from '../../fbservice/accounts/SessionProvider';
 import Logger from '../../utils/Logger';
-import { v4 as uuid } from 'uuid';
+import { randomUUID as uuid } from 'crypto';
 import {
   AutoCommentConfig,
   AutoCommentJob,
   AutoCommentJobStatus,
   AutoCommentLog,
   AutoCommentRunResult,
+  AccountSessionState,
 } from '../../models/autoComment';
 import axios from 'axios';
 import { buildFormData, buildGraphQLRequest, buildPostConfig, parseFBResponse, jsonMinimal, getNextReqId } from './FacebookUtils';
@@ -54,8 +55,29 @@ const GRAPHQL_URL = 'https://www.facebook.com/webgraphql/mutation/';
 const DOC_ID_GROUP_ROOT = '4901247942874490';
 const FRIENDLY_GROUP_ROOT = 'GroupsCometQuery';
 
-function fbCookieKey(accountId: string): string {
-  return `fb_cookie_${accountId}`;
+/** What the engine needs from its host (the FB Service): storage, sessions, the account browsers and its folders. */
+export interface AutoCommentDeps {
+  db: SqlStore;
+  sessions: SessionProvider;
+  browser: AccountBrowserService;
+  /** Managed folder of comment-template images. */
+  imageDir(): string;
+  /** Folder where group-post checks are saved as JSON. */
+  postsDir(): string;
+  emit(e: AutoCommentEvent): void;
+  now?: () => number;
+}
+
+export type AutoCommentEvent =
+  | { type: 'job'; job: AutoCommentJob }
+  | { type: 'worker'; running: boolean }
+  | { type: 'account-health'; accountId: string; state: AccountSessionState; reason?: string };
+
+/** Job error line for a session that could not be opened. */
+function sessionErrorMessage(err: SessionError): string {
+  return err.health === 'cookie_missing'
+    ? `Nick seeding chưa có cookie (${err.message})`
+    : `Phiên Facebook đã hết hạn (${err.message})`;
 }
 
 export function recoverInterruptedAutoCommentJobs(
@@ -97,15 +119,13 @@ export function listAttachmentPaths(raw: unknown): string[] {
     .map((item) => item.file_path);
 }
 
-/** Ảnh mẫu nằm trong media của workspace hiện tại; DB lưu path tương đối. */
-export function getAutoCommentImageDir(): string {
-  const FileStorageService = require('../file/FileStorageService').default;
-  return path.join(FileStorageService.getBaseDir(), 'auto-comment-images');
-}
-
-function resolveAutoCommentImagePath(filePath: string): string {
-  const FileStorageService = require('../file/FileStorageService').default;
-  return FileStorageService.resolveAbsolutePath(filePath);
+/**
+ * Absolute path of a template image. New attachments are stored absolute (inside the managed folder); a legacy
+ * relative path ("media/auto-comment-images/x.jpg") is looked up by file name inside the managed folder.
+ */
+export function resolveAutoCommentImagePath(filePath: string, imageDir: string): string {
+  if (!filePath) return '';
+  return path.isAbsolute(filePath) ? filePath : path.join(imageDir, path.basename(filePath));
 }
 
 /**
@@ -124,7 +144,6 @@ function normalizeGroupId(raw: string): string {
 }
 
 export class FacebookAutoCommentService {
-  private static instance: FacebookAutoCommentService;
   private workerTimer: ReturnType<typeof setTimeout> | null = null;
   private workerEnabled: boolean = false;
   private lastTickAt: number = 0;
@@ -143,28 +162,34 @@ export class FacebookAutoCommentService {
   /** Scheduler last-tick → for "minutesSinceLastRun" UI. */
   private lastRunAt: number = 0;
   private nextRunAt: number = 0;
+  /** Interrupted jobs are recovered once per process, never while a job of this process may be running. */
+  private recovered = false;
+  private readonly db: SqlStore;
+  private readonly now: () => number;
 
-  static getInstance(): FacebookAutoCommentService {
-    if (!FacebookAutoCommentService.instance) {
-      FacebookAutoCommentService.instance = new FacebookAutoCommentService();
-    }
-    return FacebookAutoCommentService.instance;
+  constructor(private readonly deps: AutoCommentDeps) {
+    this.db = deps.db;
+    this.now = deps.now ?? Date.now;
   }
 
   // ─── Worker (scheduler) ────────────────────────────────────────────────────
 
   start(): void {
     if (this.workerEnabled) return;
-    recoverInterruptedAutoCommentJobs(DatabaseService.getInstance());
-    try {
-      // Only today's and the current batch's usage is ever read; keep two days.
-      pruneCommentUsage((sql, params) => DatabaseService.getInstance().run(sql, params), Date.now() - 2 * 86_400_000);
-    } catch (err: any) {
-      Logger.warn(`[FacebookAutoCommentService] Usage prune failed: ${err.message}`);
+    if (!this.recovered) {
+      this.recovered = true;
+      recoverInterruptedAutoCommentJobs(this.db, this.now());
+      try {
+        // Only today's and the current batch's usage is ever read; keep two days.
+        pruneCommentUsage((sql, params) => this.db.run(sql, params), this.now() - 2 * 86_400_000);
+      } catch (err: any) {
+        Logger.warn(`[FacebookAutoCommentService] Usage prune failed: ${err.message}`);
+      }
     }
     this.workerEnabled = true;
     this.lastTickError = '';
     Logger.log('[FacebookAutoCommentService] Worker started');
+    this.deps.emit({ type: 'worker', running: true });
     this.scheduleNextTick();
   }
 
@@ -173,8 +198,10 @@ export class FacebookAutoCommentService {
       clearTimeout(this.workerTimer);
       this.workerTimer = null;
     }
+    const wasRunning = this.workerEnabled;
     this.workerEnabled = false;
     Logger.log('[FacebookAutoCommentService] Worker stopped');
+    if (wasRunning) this.deps.emit({ type: 'worker', running: false });
   }
 
   /**
@@ -216,10 +243,11 @@ export class FacebookAutoCommentService {
    */
   private async enqueueDueJobs(): Promise<void> {
     const configs = this.getAllEnabledConfigs();
-    const now = Date.now();
+    const now = this.now();
     for (const config of configs) {
-      // Skip flows whose account has no cookie / no live service.
-      if (!secureGet(fbCookieKey(config.account_id))) continue;
+      // Skip flows without a seeding account, or whose account has no cookie.
+      if (!config.account_id) continue;
+      if (this.accountHealth(config.account_id) === 'cookie_missing') continue;
       // Not enough daily / batch quota for one post of this flow: wait for the next batch or day
       // (no job row, no feed fetch).
       if (!fitsQuota(this.getQuota(config.account_id), commentsPerPost(config))) continue;
@@ -267,14 +295,15 @@ export class FacebookAutoCommentService {
     }
 
     const jobId = uuid();
-    const now = Date.now();
-    DatabaseService.getInstance().run(
+    const now = this.now();
+    this.db.run(
       `INSERT INTO fb_auto_comment_jobs
          (id, config_id, account_id, trigger, status, scheduled_at)
        VALUES (?, ?, ?, ?, 'pending', ?)`,
       [jobId, configId, config.account_id, trigger, now],
     );
     this.pendingJobIds.add(jobId);
+    this.emitJob(jobId);
 
     // Schedule actual execution without awaiting (caller gets jobId now).
     this.runJob(jobId, config).catch((err) =>
@@ -302,13 +331,16 @@ export class FacebookAutoCommentService {
     this.pendingJobIds.delete(jobId);
     this.activeJobByAccount.set(config.account_id, jobId);
 
-    const startedAt = Date.now();
+    const startedAt = this.now();
     this.updateJob(jobId, { status: 'running', started_at: startedAt });
     Logger.log(`[FacebookAutoCommentService] Job ${jobId.slice(0, 8)} start account=${config.account_id.slice(0, 8)} config=${config.id.slice(0, 8)}`);
 
     let result: AutoCommentRunResult;
     try {
-      result = await this.runConfig(config, jobId);
+      // Each job starts from a freshly verified session.
+      this.deps.sessions.invalidate(config.account_id);
+      const session = await this.openSession(config.account_id);
+      result = await this.runConfig(config, jobId, session);
     } catch (err: any) {
       Logger.error(`[FacebookAutoCommentService] runConfig threw: ${err.message}`);
       result = { success: false, commentsPosted: 0, postsTargeted: 0, errors: [err.message], logs: [] };
@@ -316,7 +348,7 @@ export class FacebookAutoCommentService {
       this.activeJobByAccount.delete(config.account_id);
     }
 
-    const endedAt = Date.now();
+    const endedAt = this.now();
     const cancelRequested = !!this.cancelFlags.get(jobId);
     this.cancelFlags.delete(jobId);
 
@@ -358,7 +390,7 @@ export class FacebookAutoCommentService {
     // pending → mark immediately. running → set cancel flag for runConfig to honor.
     this.cancelFlags.set(jobId, true);
     if (job.status === 'pending') {
-      this.updateJob(jobId, { status: 'cancelled', ended_at: Date.now(), error: 'Đã huỷ trước khi chạy' });
+      this.updateJob(jobId, { status: 'cancelled', ended_at: this.now(), error: 'Đã huỷ trước khi chạy' });
       this.pendingJobIds.delete(jobId);
     }
     return { success: true };
@@ -374,7 +406,7 @@ export class FacebookAutoCommentService {
     const all = this.getJobsByConfig(configId);
     for (const j of all) {
       if (j.status === 'pending') {
-        this.updateJob(j.id, { status: 'cancelled', ended_at: Date.now(), error: 'Dừng flow' });
+        this.updateJob(j.id, { status: 'cancelled', ended_at: this.now(), error: 'Dừng flow' });
         this.pendingJobIds.delete(j.id);
         cancelled++;
       } else if (j.status === 'running') {
@@ -384,6 +416,30 @@ export class FacebookAutoCommentService {
     }
     Logger.log(`[FacebookAutoCommentService] stopFlow ${configId.slice(0, 8)} cancelled=${cancelled} signalled=${signalled}`);
     return { cancelled, signalled };
+  }
+
+  /** Session of a seeding account; a session failure is reported as the account's health before it is rethrown. */
+  private async openSession(accountId: string): Promise<SeedingSession> {
+    try {
+      return await this.deps.sessions.get(accountId);
+    } catch (err: any) {
+      if (err instanceof SessionError) {
+        this.deps.emit({ type: 'account-health', accountId, state: err.health, reason: err.message });
+        throw new Error(sessionErrorMessage(err));
+      }
+      throw err;
+    }
+  }
+
+  /** Last known health of a seeding account (the service's seeding_accounts table), if it is known. */
+  private accountHealth(accountId: string): AccountSessionState | undefined {
+    try {
+      return this.db.queryOne<{ health: AccountSessionState }>(
+        `SELECT health FROM seeding_accounts WHERE id = ?`, [accountId],
+      )?.health;
+    } catch {
+      return undefined;
+    }
   }
 
   private hasPendingJobForConfig(configId: string): boolean {
@@ -401,19 +457,19 @@ export class FacebookAutoCommentService {
   // ─── Daily / batch comment limits (per Facebook account) ───────────────────
 
   getLimits(accountId: string): AutoCommentLimits {
-    return parseLimits(DatabaseService.getInstance().getSetting(limitsSettingKey(accountId)));
+    return parseLimits(this.db.getSetting(limitsSettingKey(accountId)));
   }
 
   setLimits(accountId: string, input: Partial<AutoCommentLimits>): AutoCommentLimits {
     const limits = validateLimits({ ...this.getLimits(accountId), ...input });
-    DatabaseService.getInstance().setSetting(limitsSettingKey(accountId), JSON.stringify(limits));
+    this.db.setSetting(limitsSettingKey(accountId), JSON.stringify(limits));
     return limits;
   }
 
-  getQuota(accountId: string, now: number = Date.now()): AutoCommentQuota {
+  getQuota(accountId: string, now: number = this.now()): AutoCommentQuota {
     const limits = this.getLimits(accountId);
     const window = batchWindow(now, limits.batchHours);
-    const db = DatabaseService.getInstance();
+    const db = this.db;
     const queryOne = (sql: string, params: any[]) => db.queryOne<any>(sql, params);
     return buildQuotaFromCounts(
       limits,
@@ -480,12 +536,12 @@ export class FacebookAutoCommentService {
     if (opts.accountId) { where.push('account_id = ?'); params.push(opts.accountId); }
     const sql = `SELECT * FROM fb_auto_comment_jobs${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY scheduled_at DESC LIMIT ?`;
     params.push(opts.limit ?? 50);
-    const rows = DatabaseService.getInstance().query<any>(sql, params) || [];
+    const rows = this.db.query<any>(sql, params) || [];
     return rows.map(this.mapJob);
   }
 
   getJob(id: string): AutoCommentJob | null {
-    const row = DatabaseService.getInstance().queryOne<any>(
+    const row = this.db.queryOne<any>(
       `SELECT * FROM fb_auto_comment_jobs WHERE id = ?`, [id],
     );
     return row ? this.mapJob(row) : null;
@@ -527,17 +583,23 @@ export class FacebookAutoCommentService {
     }
     if (fields.length === 0) return;
     values.push(jobId);
-    DatabaseService.getInstance().run(
+    this.db.run(
       `UPDATE fb_auto_comment_jobs SET ${fields.join(', ')} WHERE id = ?`,
       values,
     );
+    this.emitJob(jobId);
+  }
+
+  private emitJob(jobId: string): void {
+    const job = this.getJob(jobId);
+    if (job) this.deps.emit({ type: 'job', job });
   }
 
   // ─── Configs / logs (unchanged behavior) ──────────────────────────────────
 
   private getAllEnabledConfigs(): AutoCommentConfig[] {
     try {
-      const rows = DatabaseService.getInstance().query<any>(
+      const rows = this.db.query<any>(
         `SELECT * FROM fb_auto_comment_configs WHERE enabled = 1`
       ) || [];
       return rows.map((row) => this.rowToConfig(row));
@@ -578,28 +640,35 @@ export class FacebookAutoCommentService {
     if (!groupId) throw new Error('Group ID không hợp lệ');
 
     const limit = Math.min(100, Math.max(1, Math.floor(Number(requestedLimit) || 0)));
-    const cookie = secureGet(fbCookieKey(accountId));
-    if (!cookie) throw new Error('Tài khoản chưa có cookie Facebook');
-
-    const service = await FacebookService.getInstance(accountId);
-    if (!service?.isConnected()) throw new Error('Phiên Facebook đã hết hạn hoặc chưa kết nối');
-    this.network(service);
+    const session = await this.openSession(accountId);
+    this.network(session);
 
     const feedUrl = buildFacebookGroupFeedUrl(groupId, feedType);
-    const posts = await this.getGroupPosts(service, groupId, limit, feedUrl);
-    const groupName = posts.length > 0 ? await this.getGroupName(service, groupId) : '';
+    const posts = await this.getGroupPosts(session, groupId, limit, feedUrl);
+    const groupName = posts.length > 0 ? await this.getGroupName(session, groupId) : '';
     return buildGroupPostVerification({
       accountId,
       groupId,
-      fetchedAt: Date.now(),
+      fetchedAt: this.now(),
       feedType,
       feedUrl,
       posts: posts.map((post) => ({ ...post, groupName })),
     });
   }
 
-  /** Chạy 1 config — giữ nguyên logic, thêm jobId/cancelToken. */
-  async runConfig(config: AutoCommentConfig, jobId?: string): Promise<AutoCommentRunResult> {
+  /** "Kiểm tra bài mới trong group": fetch a group's posts and save them as JSON in the posts folder. */
+  async fetchGroupPosts(
+    accountId: string,
+    rawGroupId: string,
+    requestedLimit: number,
+    feedType: FacebookGroupFeedType = 'new_posts',
+  ): Promise<GroupPostVerification & { filePath: string }> {
+    const result = await this.fetchGroupPostsForVerification(accountId, rawGroupId, requestedLimit, feedType);
+    return saveGroupPostsJson(result, this.deps.postsDir());
+  }
+
+  /** Chạy 1 config — giữ nguyên logic, thêm jobId/cancelToken. Without `session` the account's session is opened here. */
+  async runConfig(config: AutoCommentConfig, jobId?: string, session?: SeedingSession): Promise<AutoCommentRunResult> {
     const result: AutoCommentRunResult = {
       success: true,
       commentsPosted: 0,
@@ -608,19 +677,16 @@ export class FacebookAutoCommentService {
       logs: [],
     };
 
-    const cookie = secureGet(fbCookieKey(config.account_id));
-    if (!cookie) {
-      result.success = false;
-      result.errors.push('Cookie not found');
-      return result;
+    if (!session) {
+      try {
+        session = await this.openSession(config.account_id);
+      } catch (err: any) {
+        result.success = false;
+        result.errors.push(err.message);
+        return result;
+      }
     }
-
-    const service = await FacebookService.getInstance(config.account_id);
-    if (!service || !service.isConnected()) {
-      result.success = false;
-      result.errors.push('Account not connected');
-      return result;
-    }
+    const service = session;
     try {
       this.network(service);
     } catch (err: any) {
@@ -788,12 +854,12 @@ export class FacebookAutoCommentService {
         error: logStatus === 'failed'
           ? (commentErrors.join('; ') || (postedComments.length === 0 ? 'No comment posted' : 'Some comments failed')).slice(0, 500)
           : undefined,
-        executed_at: Date.now(),
+        executed_at: this.now(),
       };
 
       this.saveLog(log, jobId);
       try {
-        recordCommentUsage((sql, params) => DatabaseService.getInstance().run(sql, params), config.account_id, postedComments.length, log.executed_at);
+        recordCommentUsage((sql, params) => this.db.run(sql, params), config.account_id, postedComments.length, log.executed_at);
       } catch (err: any) {
         Logger.error(`[FacebookAutoCommentService] Error recording comment usage: ${err.message}`);
       }
@@ -814,7 +880,7 @@ export class FacebookAutoCommentService {
     };
     if (sortedPosts.length > 0) {
       try {
-        await withBrowserCommenter(AccountBrowserService.getInstance(), config.account_id, postAll);
+        await withBrowserCommenter(this.deps.browser, config.account_id, postAll);
       } catch (err: any) {
         result.success = false;
         result.errors.push(`Không mở được browser của tài khoản: ${err.message}`);
@@ -840,22 +906,21 @@ export class FacebookAutoCommentService {
   }
 
   /** Axios network options: requests leave through the account's proxy, never silently direct. */
-  private network(service: FacebookService) {
-    return autoCommentAxiosNetwork(service['proxyId'], service['httpsAgent']);
+  private network(session: SeedingSession) {
+    return autoCommentAxiosNetwork(session.proxyId, session.httpsAgent);
   }
 
   /** Lấy bài viết mới nhất từ HTML và response feed của browser đã đăng nhập. */
   private async getGroupPosts(
-    service: FacebookService,
+    service: SeedingSession,
     groupId: string,
     limit: number,
     feedUrl = buildFacebookGroupFeedUrl(groupId, 'new_posts'),
   ): Promise<GroupPost[]> {
     try {
-      const accountId = service['accountId'];
-      const cookie = secureGet(fbCookieKey(accountId));
+      const { accountId, cookie } = service;
       if (!cookie) {
-        Logger.error(`[AutoComment] No cookie for account ${service['accountId']}`);
+        Logger.error(`[AutoComment] No cookie for account ${accountId}`);
         return [];
       }
 
@@ -891,7 +956,7 @@ export class FacebookAutoCommentService {
 
       // The plain HTML carries only the first few server-rendered stories. Scroll the feed in the
       // account's own browser profile (its proxy and device, never a fresh cookie-injected browser).
-      const rendered = await renderGroupFeed(AccountBrowserService.getInstance(), accountId, feedUrl, {
+      const rendered = await renderGroupFeed(this.deps.browser, accountId, feedUrl, {
         maxScrolls: Math.min(30, Math.max(4, Math.ceil(limit / 2))),
         scrollDelayMs: 1500,
         stableScrolls: 3,
@@ -951,11 +1016,11 @@ export class FacebookAutoCommentService {
   }
 
   /** Lấy tên group từ GraphQL — fallback `Group <id>` nếu query fail */
-  private async getGroupName(service: FacebookService, groupId: string): Promise<string> {
+  private async getGroupName(service: SeedingSession, groupId: string): Promise<string> {
     try {
-      const cookie = secureGet(fbCookieKey(service['accountId']));
+      const cookie = service.cookie;
       if (!cookie) return `Group ${groupId}`;
-      const dataFB = service['dataFB'];
+      const dataFB = service.dataFB;
       if (!dataFB || !dataFB.lsd) return `Group ${groupId}`;
 
       const variables = {
@@ -991,9 +1056,9 @@ export class FacebookAutoCommentService {
   ): Promise<{ success: boolean; error?: string }> {
     let absoluteImage: string | undefined;
     if (imagePath) {
-      absoluteImage = resolveAutoCommentImagePath(imagePath);
+      absoluteImage = this.resolveImage(imagePath);
       if (!fs.existsSync(absoluteImage)) return { success: false, error: 'Không tìm thấy ảnh đính kèm' };
-      const imageError = await validateAutoCommentImageFile(absoluteImage, getAutoCommentImageDir());
+      const imageError = await validateAutoCommentImageFile(absoluteImage, this.deps.imageDir());
       if (imageError) return { success: false, error: imageError };
     }
     const postUrl = buildGroupPostUrl(post.groupId, post.postId);
@@ -1011,8 +1076,8 @@ export class FacebookAutoCommentService {
    */
   private async hasCommentedRecently(configId: string, postId: string): Promise<boolean> {
     try {
-      const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
-      const row = DatabaseService.getInstance().queryOne<any>(
+      const oneDayAgo = this.now() - 24 * 60 * 60 * 1000;
+      const row = this.db.queryOne<any>(
         `SELECT id FROM fb_auto_comment_logs
          WHERE config_id = ? AND post_id = ? AND executed_at > ?
            AND (status = 'success' OR (comments IS NOT NULL AND comments NOT IN ('', '[]')))
@@ -1028,7 +1093,7 @@ export class FacebookAutoCommentService {
   /** Lưu log vào DB. jobId gắn row với job đang chạy (nullable cho legacy). */
   private saveLog(log: AutoCommentLog, jobId?: string): void {
     try {
-      DatabaseService.getInstance().run(
+      this.db.run(
         `INSERT INTO fb_auto_comment_logs
          (id, config_id, group_id, group_name, post_id, comments, status, error, executed_at, job_id)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1041,6 +1106,10 @@ export class FacebookAutoCommentService {
     }
   }
 
+  private resolveImage(filePath: string): string {
+    return resolveAutoCommentImagePath(filePath, this.deps.imageDir());
+  }
+
   /** Delay helper */
   private delay(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
@@ -1051,10 +1120,15 @@ export class FacebookAutoCommentService {
     return this.getAllEnabledConfigs();
   }
 
+  /** Same list as getAllConfigs (the name the service API exposes). */
+  getConfigs(): AutoCommentConfig[] {
+    return this.getAllConfigs();
+  }
+
   /** Lấy 1 config */
   getConfig(id: string): AutoCommentConfig | null {
     try {
-      const row = DatabaseService.getInstance().queryOne<any>(
+      const row = this.db.queryOne<any>(
         `SELECT * FROM fb_auto_comment_configs WHERE id = ?`,
         [id]
       );
@@ -1068,7 +1142,7 @@ export class FacebookAutoCommentService {
   /** Lưu config mới */
   saveConfig(config: Partial<AutoCommentConfig>): string {
     const id = config.id || uuid();
-    const now = Date.now();
+    const now = this.now();
     const normalizedGroups = (config.group_ids || []).map(normalizeGroupId).filter((g: string) => g);
 
     // comment_count_per_post: explicit number → write through. undefined → NULL (= legacy
@@ -1080,13 +1154,13 @@ export class FacebookAutoCommentService {
     const pickModeForDb = config.comment_pick_mode === 'random' ? 'random' : 'sequential';
     const comments = config.comments || [];
     const attachments = normalizeCommentAttachments(config.comment_attachments, comments.length);
-    const imageDir = getAutoCommentImageDir();
-    if (attachments.some((item) => item && !isManagedAutoCommentImagePath(resolveAutoCommentImagePath(item.file_path), imageDir))) {
+    const imageDir = this.deps.imageDir();
+    if (attachments.some((item) => item && !isManagedAutoCommentImagePath(this.resolveImage(item.file_path), imageDir))) {
       throw new Error('Ảnh đính kèm không hợp lệ');
     }
     const previousPaths = config.id ? this.getConfigImagePaths(config.id) : [];
 
-    DatabaseService.getInstance().run(
+    this.db.run(
       `INSERT OR REPLACE INTO fb_auto_comment_configs
        (id, workspace_id, account_id, comments, group_ids,
         max_posts_per_run, schedule_minutes, enabled, created_at, updated_at, doc_id_create_comment,
@@ -1117,14 +1191,14 @@ export class FacebookAutoCommentService {
   /** Xóa config */
   deleteConfig(id: string): void {
     const previousPaths = this.getConfigImagePaths(id);
-    DatabaseService.getInstance().run(`DELETE FROM fb_auto_comment_configs WHERE id = ?`, [id]);
-    DatabaseService.getInstance().run(`DELETE FROM fb_auto_comment_logs WHERE config_id = ?`, [id]);
+    this.db.run(`DELETE FROM fb_auto_comment_configs WHERE id = ?`, [id]);
+    this.db.run(`DELETE FROM fb_auto_comment_logs WHERE config_id = ?`, [id]);
     // Jobs rows left in place for audit; FK CASCADE handles configs.
     this.removeUnreferencedImages(previousPaths);
   }
 
   private getConfigImagePaths(id: string): string[] {
-    const row = DatabaseService.getInstance().queryOne<any>(
+    const row = this.db.queryOne<any>(
       `SELECT comment_attachments FROM fb_auto_comment_configs WHERE id = ?`,
       [id]
     );
@@ -1134,14 +1208,14 @@ export class FacebookAutoCommentService {
   /** Chỉ xóa sau khi DB đã commit; ảnh còn được config khác tham chiếu thì giữ. Lỗi xóa = file mồ côi vô hại. */
   private removeUnreferencedImages(candidates: string[]): void {
     if (candidates.length === 0) return;
-    const rows = DatabaseService.getInstance().query<any>(
+    const rows = this.db.query<any>(
       `SELECT comment_attachments FROM fb_auto_comment_configs`
     ) || [];
     const referenced = new Set(rows.flatMap((row) => listAttachmentPaths(row.comment_attachments)));
-    const imageDir = getAutoCommentImageDir();
+    const imageDir = this.deps.imageDir();
     for (const filePath of candidates) {
       if (referenced.has(filePath)) continue;
-      const absolutePath = resolveAutoCommentImagePath(filePath);
+      const absolutePath = this.resolveImage(filePath);
       if (!isManagedAutoCommentImagePath(absolutePath, imageDir)) continue;
       fs.promises.unlink(absolutePath).catch(() => undefined);
     }
@@ -1150,7 +1224,7 @@ export class FacebookAutoCommentService {
   /** Lấy logs theo config (giữ API cũ). jobId = null → trả legacy bucket. */
   getLogs(configId: string, limit: number = 100): AutoCommentLog[] {
     try {
-      const rows = DatabaseService.getInstance().query<any>(
+      const rows = this.db.query<any>(
         `SELECT * FROM fb_auto_comment_logs WHERE config_id = ? ORDER BY executed_at DESC LIMIT ?`,
         [configId, limit]
       ) || [];
@@ -1174,7 +1248,7 @@ export class FacebookAutoCommentService {
   /** Logs của một job cụ thể. */
   getLogsByJob(jobId: string, limit: number = 200): AutoCommentLog[] {
     try {
-      const rows = DatabaseService.getInstance().query<any>(
+      const rows = this.db.query<any>(
         `SELECT * FROM fb_auto_comment_logs WHERE job_id = ? ORDER BY executed_at DESC LIMIT ?`,
         [jobId, limit]
       ) || [];
@@ -1220,22 +1294,12 @@ export class FacebookAutoCommentService {
     }
   }
 
-  /**
-   * Probe the session state of one account without doing network calls.
-   * Returns one of:
-   *  - 'cookie_missing': no encrypted cookie stored
-   *  - 'expired': cookie present but FacebookService not connected
-   *  - 'verified': cookie present + service reports connected
-   *  - 'unknown': unexpected state (cookie present but no service instance)
-   */
-  async checkAccountSession(accountId: string): Promise<{ state: 'verified' | 'cookie_missing' | 'expired' | 'unknown'; reason?: string }> {
+  /** Verifies one seeding account's session (through the session provider) and reports its health. */
+  async checkAccountSession(accountId: string): Promise<{ state: AccountSessionState; reason?: string }> {
     try {
-      const cookie = secureGet(fbCookieKey(accountId));
-      if (!cookie) return { state: 'cookie_missing', reason: 'Chưa có cookie cho tài khoản này' };
-      const service = await FacebookService.getInstance(accountId).catch(() => null);
-      if (!service) return { state: 'unknown', reason: 'Service chưa khởi tạo' };
-      if (!service.isConnected()) return { state: 'expired', reason: 'Cookie hết hạn hoặc phiên đã đăng xuất' };
-      return { state: 'verified' };
+      const result = await this.deps.sessions.check(accountId);
+      this.deps.emit({ type: 'account-health', accountId, state: result.state, ...(result.reason ? { reason: result.reason } : {}) });
+      return result;
     } catch (err: any) {
       return { state: 'unknown', reason: err.message };
     }

@@ -1,6 +1,3 @@
-jest.mock('../services/database/DatabaseService', () => ({ __esModule: true, default: {} }));
-jest.mock('../services/facebook/FacebookService', () => ({ __esModule: true, default: {} }));
-jest.mock('../services/secure/SecureSettingsService', () => ({ secureGet: jest.fn() }));
 jest.mock('uuid', () => ({ v4: jest.fn(() => 'test-uuid') }));
 
 import {

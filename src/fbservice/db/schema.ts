@@ -43,9 +43,15 @@ export function ensureSchema(db: SqliteConnection): void {
   db.exec(AUTO_COMMENT_USAGE_SCHEMA);
   db.exec(AUTO_COMMENT_JOBS_SERVICE_SCHEMA);
 
-  // Service-only column: which Deplao workspace a flow was imported from.
-  const cols = db.prepare('PRAGMA table_info(fb_auto_comment_configs)').all();
-  if (!cols.some((c: any) => c.name === 'imported_from_workspace')) {
-    db.exec('ALTER TABLE fb_auto_comment_configs ADD COLUMN imported_from_workspace TEXT');
-  }
+  // Columns Deplao adds through its own migrations (not in the shared CREATE statements), then the service-only one:
+  // which Deplao workspace a flow was imported from.
+  addColumnIfMissing(db, 'fb_auto_comment_configs', 'doc_id_create_comment', 'TEXT DEFAULT NULL');
+  addColumnIfMissing(db, 'fb_auto_comment_configs', 'imported_from_workspace', 'TEXT');
+  addColumnIfMissing(db, 'fb_auto_comment_logs', 'job_id', 'TEXT DEFAULT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_fb_auto_comment_logs_job ON fb_auto_comment_logs(job_id)');
+}
+
+function addColumnIfMissing(db: SqliteConnection, table: string, column: string, type: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c: any) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
 }
