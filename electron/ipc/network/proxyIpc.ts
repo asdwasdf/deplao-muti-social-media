@@ -4,49 +4,9 @@ import { applyAccountProxy, type AccountProxyDeps } from '../../../src/services/
 import { applyChannelProxy } from '../../../src/services/accounts/channelRuntime';
 import { inUiRemoteScope } from '../../../src/services/database/dbScope';
 import Logger from '../../../src/utils/Logger';
-import { createProxyAgent } from '../../../src/utils/connection/ProxyHelper';
+import { testProxyConnection } from '../../../src/utils/connection/proxyTest';
 import type { ProxyConfig } from '../../../src/models';
 import { tr } from '../../../src/shared/i18n';
-
-/** Test the Internet connection through the proxy (HEAD requests to a few large pages): used by the "Thử kết nối" (Test connection) button and before changing the proxy. */
-async function testProxyConnection(proxy: ProxyConfig): Promise<{ ok: boolean; ms?: number; status?: number; error?: string }> {
-    const agent = createProxyAgent(proxy);
-    if (!agent) return { ok: false, error: tr('Không thể tạo proxy agent') };
-
-    const https = require('https');
-    const URLS = ['https://www.google.com', 'https://httpbin.org/get'];
-
-    const testReq = (url: string): Promise<{ ok: boolean; status: number; ms: number }> =>
-        new Promise((resolve) => {
-            const start = Date.now();
-            const parsedUrl = new URL(url);
-            const req = https.request(
-                {
-                    hostname: parsedUrl.hostname,
-                    path: parsedUrl.pathname,
-                    method: 'HEAD',
-                    agent,
-                    timeout: 10000,
-                },
-                (res: any) => {
-                    resolve({ ok: true, status: res.statusCode, ms: Date.now() - start });
-                    res.resume();
-                }
-            );
-            req.on('error', () => resolve({ ok: false, status: 0, ms: Date.now() - start }));
-            req.on('timeout', () => { req.destroy(); resolve({ ok: false, status: 0, ms: Date.now() - start }); });
-            req.end();
-        });
-
-    // Try the URLs one by one
-    let lastError = '';
-    for (const url of URLS) {
-        const result = await testReq(url);
-        if (result.ok) return { ok: true, ms: result.ms, status: result.status };
-        lastError = `HTTP ${result.status || 'timeout'}`;
-    }
-    return { ok: false, error: tr('Proxy không phản hồi ({{lastError}}). Kiểm tra lại host/port/credentials.', { lastError }) };
-}
 
 export function registerProxyIpc() {
     const accountProxyDeps = (): AccountProxyDeps => {
@@ -180,9 +140,10 @@ export function registerProxyIpc() {
                 username: proxy.username || '',
                 password: proxy.password || '',
             });
+            if (!result.ok) Logger.warn(`[proxyIpc] test ${proxy.host}:${proxy.port} failed (${result.code}): ${result.error}`);
             return result.ok
                 ? { success: true, ms: result.ms, status: result.status }
-                : { success: false, error: result.error };
+                : { success: false, error: result.error, code: result.code };
         } catch (err: any) {
             Logger.error(`[proxyIpc] test error: ${err.message}`);
             return { success: false, error: err.message };

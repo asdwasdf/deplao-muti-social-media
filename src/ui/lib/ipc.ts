@@ -1530,7 +1530,7 @@ declare global {
         /** Add / change / remove the proxy of a Zalo or Facebook account, then reconnect right away; connected=false: saved, but could not reconnect yet */
         applyToAccount: (accountId: string, proxyId: number | null, opts?: { force?: boolean }) => Promise<{ success: boolean; proxyId?: number | null; changed?: boolean; connected?: boolean; reconnectError?: string; error?: string }>;
         getForAccount: (zaloId: string) => Promise<{ success: boolean; proxy?: any; error?: string }>;
-        test:          (proxy: any) => Promise<{ success: boolean; ms?: number; status?: number; error?: string }>;
+        test:          (proxy: any) => Promise<{ success: boolean; ms?: number; status?: number; error?: string; code?: string }>;
       };
       erp: {
       projectList:         (params?: { archived?: boolean }) => Promise<{ success: boolean; projects: any[]; error?: string }>;

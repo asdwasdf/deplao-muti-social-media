@@ -48,6 +48,7 @@ const EMPTY_FORM = {
 function TestProxyButton({ proxy }: { proxy: any }) {
   const [state, setState] = useState<'idle' | 'testing' | 'ok' | 'fail'>('idle');
   const [info, setInfo] = useState('');
+  const showNotification = useAppStore((s) => s.showNotification);
 
   const handleTest = async () => {
     if (!proxy?.host || !proxy?.port) return;
@@ -58,8 +59,11 @@ function TestProxyButton({ proxy }: { proxy: any }) {
       setState('ok');
       setInfo(`${res.ms}ms`);
     } else {
+      const error = res?.error || tr('Lỗi không xác định');
       setState('fail');
-      setInfo(res?.error || tr('Lỗi không xác định'));
+      setInfo(error);
+      // The button only has room for "Lỗi": show the reason itself, it says what to fix.
+      showNotification(error, 'error');
     }
     // Reset to idle after 6s
     setTimeout(() => { setState('idle'); setInfo(''); }, 6000);
