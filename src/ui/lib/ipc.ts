@@ -47,6 +47,13 @@ export type { EmployeeCredentialsEvent, EmployeeResyncEvent, WorkspaceConnection
 export type { EmployeeBossUrlChangedPayload, RelayTunnelStatus };
 
 /** relay:probeBossAddress: probes the owner's machine address (DNS + GET /api/health, sends no token). */
+/** Auto Comment limits per Facebook account (mirror of services/facebook/autoCommentQuota). */
+export interface AutoCommentLimitsDto {
+  dailyLimit: number;
+  batchHours: number;
+  batchLimit: number;
+}
+
 /** FB Service DTOs (mirror of src/fbservice: SeedingAccount, PublicProxy, FbServiceStatus). */
 export interface SeedingAccountDto {
   id: string;
@@ -76,13 +83,6 @@ export interface FbServiceStatusDto {
 }
 export type FbServiceEventDto = { channel: 'autoComment' | 'login' | 'status'; payload: any };
 type FbServiceResult<T = void> = Promise<{ success: boolean; data?: T; error?: string }>;
-
-/** Auto Comment limits per Facebook account (mirror of services/facebook/autoCommentQuota). */
-export interface AutoCommentLimitsDto {
-  dailyLimit: number;
-  batchHours: number;
-  batchLimit: number;
-}
 
 export interface BossAddressProbeResponse {
   success: boolean;

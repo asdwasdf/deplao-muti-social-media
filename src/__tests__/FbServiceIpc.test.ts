@@ -67,3 +67,11 @@ test('manager events and status are forwarded as fbService:event', () => {
     ['fbService:event', { channel: 'status', payload: { state: 'stopped' } }],
   ]);
 });
+
+test('long-running calls get long timeouts (runNow 35 min, fetchGroupPosts 5 min)', async () => {
+  const { handlers, client } = setup(() => ({ success: true }));
+  await handlers.get('fb:autoComment:runNow')!({}, { configId: 'c' });
+  await handlers.get('fb:autoComment:fetchGroupPosts')!({}, { accountId: 'a', groupId: 'g', limit: 5 });
+  expect(client.call).toHaveBeenCalledWith('autoComment.runNow', { configId: 'c' }, 35 * 60_000);
+  expect(client.call).toHaveBeenCalledWith('autoComment.fetchGroupPosts', { accountId: 'a', groupId: 'g', limit: 5 }, 5 * 60_000);
+});

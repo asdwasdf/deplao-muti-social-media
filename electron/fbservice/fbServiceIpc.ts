@@ -1,6 +1,9 @@
 import { FbServiceError } from './FbServiceClient';
 import { FbServiceManager } from './FbServiceManager';
 
+/** runNow waits for the job (service polls up to 30 min); fetchGroupPosts opens a browser and scrapes. */
+export const RUN_NOW_TIMEOUT_MS = 35 * 60_000;
+export const FETCH_GROUP_POSTS_TIMEOUT_MS = 5 * 60_000;
 export const FB_SERVICE_DOWN_MESSAGE = 'FB Service chưa chạy';
 
 interface IpcMainLike { handle(channel: string, listener: (event: any, ...args: any[]) => any): void }
@@ -30,7 +33,10 @@ function failure(err: any, extra: Record<string, any> = {}) {
 }
 
 /** Runs one RPC against the service (starting it if needed) and adapts the result; any failure becomes `{ success:false, error }`. */
-async function viaService(manager: ManagerLike, method: string, params: any, map: (r: any) => any, extra: Record<string, any> = {}) {
+async function viaService(
+  manager: ManagerLike, method: string, params: any, map: (r: any) => any, extra: Record<string, any> = {},
+  timeoutMs?: number,
+) {
   let client: ClientLike;
   try {
     client = await manager.ensureRunning();
@@ -38,7 +44,7 @@ async function viaService(manager: ManagerLike, method: string, params: any, map
     return { success: false, ...extra, error: FB_SERVICE_DOWN_MESSAGE };
   }
   try {
-    return map(await client.call(method, params));
+    return map(await (timeoutMs === undefined ? client.call(method, params) : client.call(method, params, timeoutMs)));
   } catch (err: any) {
     return failure(err, extra);
   }
@@ -81,7 +87,7 @@ export function registerAutoCommentServiceIpc(
     viaService(m(), 'autoComment.runNow', p, (result) =>
       result?.success === false
         ? { ...result, success: false, error: result.errors?.[0] || 'Auto comment chạy thất bại' }
-        : { success: true, ...result }));
+        : { success: true, ...result }, {}, RUN_NOW_TIMEOUT_MS));
   ipcMain.handle('fb:autoComment:runJob', (_e, p: { configId: string }) =>
     viaService(m(), 'autoComment.runJobNow', p, (r) => ({ success: true, jobId: r?.jobId })));
   ipcMain.handle('fb:autoComment:cancelJob', (_e, p: { jobId: string }) =>
@@ -101,7 +107,7 @@ export function registerAutoCommentServiceIpc(
   ipcMain.handle('fb:autoComment:checkAccountSession', (_e, p: { accountId: string }) =>
     viaService(m(), 'autoComment.checkAccountSession', p, (r) => ({ success: true, ...r }), { state: 'unknown' }));
   ipcMain.handle('fb:autoComment:fetchGroupPosts', (_e, p: any) =>
-    viaService(m(), 'autoComment.fetchGroupPosts', p, ok));
+    viaService(m(), 'autoComment.fetchGroupPosts', p, ok, {}, FETCH_GROUP_POSTS_TIMEOUT_MS));
   ipcMain.handle('fb:autoComment:startWorker', () =>
     viaService(m(), 'autoComment.startWorker', undefined, () => ({ success: true })));
   ipcMain.handle('fb:autoComment:getStatus', () =>
@@ -111,15 +117,12 @@ export function registerAutoCommentServiceIpc(
 }
 
 async function importWithPreview(manager: ManagerLike, sourcePath: string) {
-  let client: ClientLike;
-  try { client = await manager.ensureRunning(); } catch { return { success: false, error: FB_SERVICE_DOWN_MESSAGE }; }
-  try {
-    const { filePath } = await client.call<{ filePath: string }>('autoComment.importTemplateImage', { sourcePath });
-    const preview = await client.call<string>('autoComment.getTemplateImagePreview', { filePath });
-    return { success: true, attachment: { file_path: filePath, preview_url: preview } };
-  } catch (err: any) {
-    return failure(err);
-  }
+  const imported = await viaService(manager, 'autoComment.importTemplateImage', { sourcePath }, (r) => r);
+  if (imported.success === false) return imported;
+  const filePath: string = imported.filePath;
+  return viaService(manager, 'autoComment.getTemplateImagePreview', { filePath }, (preview) => ({
+    success: true, attachment: { file_path: filePath, preview_url: preview },
+  }));
 }
 
 /** Deplao's proxies of the active workspace, without passwords. */
