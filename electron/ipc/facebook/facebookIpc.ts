@@ -33,8 +33,7 @@ import { createFacebookWakeReconnect, type FacebookWakeReconnect } from '../../.
 import { onSystemPower } from '../../../src/utils/startup/systemIdle';
 import { employeeRoutedIpcMain } from '../network/proxyHelper';
 import { tr } from '../../../src/shared/i18n';
-import { encodedLocalMediaUrl } from '../../../src/shared/media/localMediaUrl';
-import { importTemplateImage, resolveTemplateImage } from '../../../src/services/facebook/autoCommentFiles';
+import { registerAutoCommentServiceIpc } from '../../fbservice/fbServiceIpc';
 
 /**
  * Employee mode: `ipcMain.handle` in this file registers handlers wrapped by the employeeChannelRoutes table
@@ -1570,38 +1569,10 @@ export function registerFacebookIpc(): void {
   });
 
   // ─── Auto Comment Handlers ─────────────────────────────────────────────────
-  // Auto Comment runs in the FB Service; until these channels are wired to it they answer that it is not running.
-  const FB_SERVICE_DOWN = { success: false, error: 'FB Service chưa chạy' } as const;
-  for (const channel of [
-    'fb:autoComment:getConfigs',
-    'fb:autoComment:getConfig',
-    'fb:autoComment:saveConfig',
-    'fb:autoComment:deleteConfig',
-    'fb:autoComment:getLogs',
-    'fb:autoComment:runNow',
-    'fb:autoComment:runJob',
-    'fb:autoComment:cancelJob',
-    'fb:autoComment:stopFlow',
-    'fb:autoComment:getJobs',
-    'fb:autoComment:getJobLogs',
-    'fb:autoComment:getQuota',
-    'fb:autoComment:setLimits',
-    'fb:autoComment:getWorkerStatus',
-    'fb:autoComment:checkAccountSession',
-    'fb:autoComment:fetchGroupPosts',
-    'fb:autoComment:startWorker',
-    'fb:autoComment:getStatus',
-    'fb:autoComment:stopWorker',
-  ]) {
-    ipcMain.handle(channel, async () => FB_SERVICE_DOWN);
-  }
-
-  /** Template images stay in the current workspace's media folder (DB keeps the relative path). */
-  const autoCommentImageDir = () => path.join(FileStorageService.getBaseDir(), 'auto-comment-images');
-
-  /** Image of a comment template: the user picks a file, a copy goes into the managed folder (DB keeps the relative path). */
-  ipcMain.handle('fb:autoComment:selectTemplateImage', async (event) => {
-    try {
+  // Auto Comment runs in the FB Service; these channels (and their response shapes) are served by it.
+  registerAutoCommentServiceIpc(ipcMain, {
+    /** Image of a comment template: the user picks a file; the service copies it into its managed folder. */
+    pickImage: async (event) => {
       const win = BrowserWindow.fromWebContents(event.sender);
       const options: Electron.OpenDialogOptions = {
         title: tr('Chọn ảnh cho mẫu comment'),
@@ -1609,24 +1580,8 @@ export function registerFacebookIpc(): void {
         filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }],
       };
       const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-      if (picked.canceled || !picked.filePaths[0]) return { success: false, canceled: true };
-      const dest = await importTemplateImage(picked.filePaths[0], autoCommentImageDir());
-      return {
-        success: true,
-        attachment: { file_path: FileStorageService.toRelativePath(dest), preview_url: encodedLocalMediaUrl(dest) },
-      };
-    } catch (err: any) {
-      return { success: false, error: err?.message || String(err) };
-    }
-  });
-
-  ipcMain.handle('fb:autoComment:getTemplateImagePreview', async (_event, { filePath }: { filePath: string }) => {
-    try {
-      const absolutePath = await resolveTemplateImage(FileStorageService.resolveAbsolutePath(filePath), autoCommentImageDir());
-      return { success: true, preview_url: encodedLocalMediaUrl(absolutePath) };
-    } catch (err: any) {
-      return { success: false, error: err?.message || String(err) };
-    }
+      return picked.canceled || !picked.filePaths[0] ? null : picked.filePaths[0];
+    },
   });
 
   // ─── DEBUG: Dump decrypted cookie to file for DevTools inspection ───────────

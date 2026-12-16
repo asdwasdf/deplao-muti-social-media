@@ -887,6 +887,38 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getUserInfoFacebookHtml: (params: { accountId: string; userId: string }) => ipcRenderer.invoke('fb:getUserInfoFacebook', params),
   },
 
+  // ─── FB Service (background process for Facebook engagement tooling) ───
+  fbService: {
+    getStatus: () => ipcRenderer.invoke('fbService:getStatus'),
+    stop: () => ipcRenderer.invoke('fbService:stop'),
+    restart: () => ipcRenderer.invoke('fbService:restart'),
+    accounts: {
+      list: () => ipcRenderer.invoke('fbService:accounts:list'),
+      startLogin: (params?: { proxyId?: number | null }) => ipcRenderer.invoke('fbService:accounts:startLogin', params || {}),
+      cancelLogin: (params: { attemptId: string }) => ipcRenderer.invoke('fbService:accounts:cancelLogin', params),
+      setProxy: (params: { id: string; proxyId: number | null }) => ipcRenderer.invoke('fbService:accounts:setProxy', params),
+      check: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:check', params),
+      remove: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:remove', params),
+      openBrowser: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:openBrowser', params),
+      closeBrowser: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:closeBrowser', params),
+    },
+    proxies: {
+      list: () => ipcRenderer.invoke('fbService:proxies:list'),
+      create: (params: any) => ipcRenderer.invoke('fbService:proxies:create', params),
+      update: (params: { id: number; patch: any }) => ipcRenderer.invoke('fbService:proxies:update', params),
+      remove: (params: { id: number }) => ipcRenderer.invoke('fbService:proxies:remove', params),
+      test: (params: { id: number }) => ipcRenderer.invoke('fbService:proxies:test', params),
+      import: (params: { proxies: any[] }) => ipcRenderer.invoke('fbService:proxies:import', params),
+      listDeplao: () => ipcRenderer.invoke('fbService:proxies:listDeplao'),
+      importFromDeplao: (params: { ids: number[] }) => ipcRenderer.invoke('fbService:proxies:importFromDeplao', params),
+    },
+    onEvent: (cb: (event: { channel: 'autoComment' | 'login' | 'status'; payload: any }) => void) => {
+      const handler = (_e: any, event: any) => cb(event);
+      ipcRenderer.on('fbService:event', handler);
+      return () => { ipcRenderer.removeListener('fbService:event', handler); };
+    },
+  },
+
   // ─── Auto Comment ─────────────────────────────────────────────────────
   autoComment: {
     selectTemplateImage:() => ipcRenderer.invoke('fb:autoComment:selectTemplateImage'),

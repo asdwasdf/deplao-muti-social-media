@@ -51,6 +51,7 @@ import TrackingService from '../src/services/tracking/TrackingService';
 import { SHOW_DEV_TOOLS, IS_DEV_BUILD } from '../src/configs/app/BuildConfig';
 import Logger from '../src/utils/Logger';
 import { FbServiceManager } from './fbservice/FbServiceManager';
+import { registerFbServiceIpc } from './fbservice/fbServiceIpc';
 import { armStartupSettleFallback, settleWhenMainIdle } from '../src/utils/startup/startupSettle';
 import { startMainThreadWatchdog } from '../src/utils/startup/mainThreadWatchdog';
 import { noteSystemPower, onSystemPower, startWakeWatch } from '../src/utils/startup/systemIdle';
@@ -1658,6 +1659,12 @@ app.whenReady().then(async () => {
   registerWorkspaceIpc(mainWindow);
   registerChannelIpcs();
   registerProxyIpc();
+  registerFbServiceIpc({
+    ipcMain,
+    send: (channel, payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+    },
+  });
   registerErpTaskIpc();
   registerErpCalendarIpc();
   registerErpNoteIpc();

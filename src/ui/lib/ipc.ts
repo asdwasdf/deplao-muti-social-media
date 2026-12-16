@@ -47,6 +47,36 @@ export type { EmployeeCredentialsEvent, EmployeeResyncEvent, WorkspaceConnection
 export type { EmployeeBossUrlChangedPayload, RelayTunnelStatus };
 
 /** relay:probeBossAddress: probes the owner's machine address (DNS + GET /api/health, sends no token). */
+/** FB Service DTOs (mirror of src/fbservice: SeedingAccount, PublicProxy, FbServiceStatus). */
+export interface SeedingAccountDto {
+  id: string;
+  facebookId: string;
+  name: string;
+  avatarUrl: string;
+  proxyId: number | null;
+  health: 'verified' | 'cookie_missing' | 'expired' | 'unknown';
+  healthReason?: string;
+  checkedAt?: number;
+  createdAt: number;
+}
+export interface ServiceProxyDto {
+  id: number;
+  name: string;
+  type: 'http' | 'https' | 'socks4' | 'socks5';
+  host: string;
+  port: number;
+  username: string;
+  hasPassword: boolean;
+}
+export interface FbServiceStatusDto {
+  state: 'starting' | 'running' | 'stopped' | 'unresponsive';
+  version?: string;
+  restartPending?: boolean;
+  error?: string;
+}
+export type FbServiceEventDto = { channel: 'autoComment' | 'login' | 'status'; payload: any };
+type FbServiceResult<T = void> = Promise<{ success: boolean; data?: T; error?: string }>;
+
 /** Auto Comment limits per Facebook account (mirror of services/facebook/autoCommentQuota). */
 export interface AutoCommentLimitsDto {
   dailyLimit: number;
@@ -1237,6 +1267,33 @@ declare global {
         /** @deprecated Compatibility alias for renderer bundles before the IPC rename. */
         getUserInfoFacebookHtml: (params: { accountId: string; userId: string }) => Promise<{ success: boolean; name?: string; avatarUrl?: string; error?: string }>;
       };
+      // ─── FB Service ───────────────────────────────────────────────────
+      fbService: {
+        getStatus: () => FbServiceResult<FbServiceStatusDto>;
+        stop: () => FbServiceResult;
+        restart: () => FbServiceResult;
+        accounts: {
+          list: () => FbServiceResult<SeedingAccountDto[]>;
+          startLogin: (params?: { proxyId?: number | null }) => FbServiceResult<{ attemptId: string }>;
+          cancelLogin: (params: { attemptId: string }) => FbServiceResult<{ ok: boolean }>;
+          setProxy: (params: { id: string; proxyId: number | null }) => FbServiceResult<{ ok: boolean }>;
+          check: (params: { id: string }) => FbServiceResult<{ state: SeedingAccountDto['health']; reason?: string }>;
+          remove: (params: { id: string }) => FbServiceResult<{ ok: boolean }>;
+          openBrowser: (params: { id: string }) => FbServiceResult<any>;
+          closeBrowser: (params: { id: string }) => FbServiceResult<{ ok: boolean }>;
+        };
+        proxies: {
+          list: () => FbServiceResult<ServiceProxyDto[]>;
+          create: (params: Omit<ServiceProxyDto, 'id' | 'hasPassword'> & { password?: string }) => FbServiceResult<ServiceProxyDto>;
+          update: (params: { id: number; patch: Partial<Omit<ServiceProxyDto, 'id' | 'hasPassword'>> & { password?: string } }) => FbServiceResult<ServiceProxyDto>;
+          remove: (params: { id: number }) => FbServiceResult<{ ok: boolean }>;
+          test: (params: { id: number }) => FbServiceResult<{ ok: boolean; error?: string; [k: string]: any }>;
+          import: (params: { proxies: Array<Omit<ServiceProxyDto, 'id' | 'hasPassword'> & { password?: string }> }) => FbServiceResult<{ imported: number; skipped: number }>;
+          listDeplao: () => FbServiceResult<ServiceProxyDto[]>;
+          importFromDeplao: (params: { ids: number[] }) => FbServiceResult<{ imported: number; skipped: number }>;
+        };
+        onEvent: (cb: (event: FbServiceEventDto) => void) => () => void;
+      };
       // ─── Auto Comment ─────────────────────────────────────────────────
       autoComment: {
         selectTemplateImage:() => Promise<{ success: boolean; canceled?: boolean; attachment?: { file_path: string; preview_url: string }; error?: string }>;
@@ -1707,6 +1764,7 @@ export const ipc = {
   plugins: window.electronAPI?.plugins,
   cloudflare: window.electronAPI?.cloudflare,
   fb: window.electronAPI?.fb,
+  fbService: window.electronAPI?.fbService,
   autoComment: window.electronAPI?.autoComment,
   telegram: window.electronAPI?.telegram,
   telegramUser: window.electronAPI?.telegramUser,

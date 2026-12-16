@@ -1,0 +1,69 @@
+import { registerAutoCommentServiceIpc, registerFbServiceIpc } from '../../electron/fbservice/fbServiceIpc';
+import { FbServiceError } from '../../electron/fbservice/FbServiceClient';
+
+function setup(callImpl?: (m: string, p: any) => any, ensureFails = false) {
+  const handlers = new Map<string, (...a: any[]) => any>();
+  const ipcMain = { handle: (c: string, h: any) => handlers.set(c, h) };
+  const calls: Array<[string, any]> = [];
+  const client = { call: jest.fn(async (m: string, p?: any) => { calls.push([m, p]); return callImpl ? callImpl(m, p) : {}; }) };
+  const listeners: Record<string, Function> = {};
+  const manager: any = {
+    ensureRunning: async () => { if (ensureFails) throw new Error('spawn failed'); return client; },
+    status: () => ({ state: 'running' }), stop: async () => {}, restart: async () => {},
+    on: (e: string, cb: Function) => { listeners[e] = cb; },
+  };
+  const sent: any[] = [];
+  const rows = [
+    { id: 1, name: 'a', type: 'http', host: 'h1', port: 1, username: 'u', password: 'p1' },
+    { id: 2, name: 'b', type: 'socks5', host: 'h2', port: 2, username: 'v', password: 'secret' },
+  ];
+  registerFbServiceIpc({
+    ipcMain, manager, send: (c, p) => sent.push([c, p]),
+    proxyRows: { list: () => rows, getById: (id) => rows.find(r => r.id === id) ?? null },
+  });
+  registerAutoCommentServiceIpc(ipcMain, { manager, pickImage: async () => '/tmp/x.png' });
+  return { handlers, client, calls, listeners, sent };
+}
+
+test('fb:autoComment:getConfigs calls the service and keeps the { success, configs } shape', async () => {
+  const { handlers, client } = setup(() => [{ id: 'c1' }]);
+  expect(await handlers.get('fb:autoComment:getConfigs')!({})).toEqual({ success: true, configs: [{ id: 'c1' }] });
+  expect(client.call).toHaveBeenCalledWith('autoComment.getConfigs', undefined);
+});
+
+test('importFromDeplao sends the full row (with password); listDeplao omits passwords', async () => {
+  const { handlers, calls } = setup(() => ({ imported: 1, skipped: 0 }));
+  const listed = await handlers.get('fbService:proxies:listDeplao')!({});
+  expect(JSON.stringify(listed)).not.toContain('secret');
+  expect(listed.data.every((p: any) => !('password' in p))).toBe(true);
+  await handlers.get('fbService:proxies:importFromDeplao')!({}, { ids: [2] });
+  expect(calls).toEqual([['proxies.import', { proxies: [{ name: 'b', type: 'socks5', host: 'h2', port: 2, username: 'v', password: 'secret' }] }]]);
+});
+
+test('unreachable service resolves { success:false, error } (never throws)', async () => {
+  const down = setup(undefined, true);
+  expect(await down.handlers.get('fb:autoComment:getConfigs')!({})).toEqual({ success: false, configs: [], error: 'FB Service chưa chạy' });
+  expect(await down.handlers.get('fbService:accounts:list')!({})).toEqual({ success: false, error: 'FB Service chưa chạy' });
+  const unreachable = setup(() => { throw new FbServiceError('unreachable', 'x'); });
+  expect(await unreachable.handlers.get('fb:autoComment:getStatus')!({})).toEqual({ success: false, error: 'FB Service chưa chạy' });
+  const remote = setup(() => { throw new FbServiceError('remote', 'Không tìm thấy proxy'); });
+  expect(await remote.handlers.get('fbService:proxies:test')!({}, { id: 9 })).toEqual({ success: false, error: 'Không tìm thấy proxy' });
+});
+
+test('selectTemplateImage imports through the service and returns attachment + preview', async () => {
+  const { handlers, calls } = setup((m) => (m === 'autoComment.importTemplateImage' ? { filePath: '/img/1.png' } : 'data:image/png;base64,AA'));
+  expect(await handlers.get('fb:autoComment:selectTemplateImage')!({})).toEqual({
+    success: true, attachment: { file_path: '/img/1.png', preview_url: 'data:image/png;base64,AA' },
+  });
+  expect(calls[0]).toEqual(['autoComment.importTemplateImage', { sourcePath: '/tmp/x.png' }]);
+});
+
+test('manager events and status are forwarded as fbService:event', () => {
+  const { listeners, sent } = setup();
+  listeners.event('autoComment', { a: 1 });
+  listeners.status({ state: 'stopped' });
+  expect(sent).toEqual([
+    ['fbService:event', { channel: 'autoComment', payload: { a: 1 } }],
+    ['fbService:event', { channel: 'status', payload: { state: 'stopped' } }],
+  ]);
+});
