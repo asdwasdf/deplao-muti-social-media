@@ -9,7 +9,6 @@ import {
   validateAutoCommentImageContent,
 } from '../services/facebook/AutoCommentImage';
 import {
-  buildCommentAttachments,
   buildFacebookGroupFeedUrl,
   buildGroupPostVerification,
   extractPostIdsFromWwwFeed,
@@ -20,8 +19,10 @@ import {
   normalizeScannedGroupPosts,
   recoverInterruptedAutoCommentJobs,
   selectNewestGroupPosts,
+  summarizeJobErrors,
 } from '../services/facebook/FacebookAutoCommentService';
 import {
+  countGroupPostLinks,
   isFacebookContentUnavailable,
   isFacebookGroupFeedGraphQLRequest,
   mergeUniqueHtmlSnapshots,
@@ -151,8 +152,8 @@ describe('normalizeScannedGroupPosts', () => {
       { postId: '2204335322337295', timestamp: 1700000000000 },
       { postId: '', timestamp: 1700000000 },
     ], '548721893889172', 10)).toEqual([
-      { postId: '1104335322337295', groupId: '548721893889172', groupName: '', timestamp: 1700000000000 },
       { postId: '2204335322337295', groupId: '548721893889172', groupName: '', timestamp: 1700000000000 },
+      { postId: '1104335322337295', groupId: '548721893889172', groupName: '', timestamp: 1700000000000 },
     ]);
   });
 });
@@ -162,15 +163,6 @@ describe('Auto Comment target semantics', () => {
     expect(getAutoCommentCandidateLimit(15)).toBe(45);
     expect(hasReachedAutoCommentTarget(14, 15)).toBe(false);
     expect(hasReachedAutoCommentTarget(15, 15)).toBe(true);
-  });
-});
-
-describe('comment attachment payload', () => {
-  it('builds Facebook photo attachments only for a valid upload ID', () => {
-    expect(buildCommentAttachments()).toBeNull();
-    expect(buildCommentAttachments('')).toBeNull();
-    expect(buildCommentAttachments(12345)).toEqual([{ photo: { id: '12345' } }]);
-    expect(buildCommentAttachments('67890')).toEqual([{ photo: { id: '67890' } }]);
   });
 });
 
@@ -287,10 +279,48 @@ describe('selectNewestGroupPosts', () => {
     });
 
     expect(selectNewestGroupPosts([
-      post('a', '1', 1000),
-      post('b', '1', 4000),
-      post('c', '2', 3000),
-      post('d', '2', 2000),
-    ], 3).map((item) => item.postId)).toEqual(['b', 'c', 'd']);
+      post('1000', '1', 0),
+      post('4000', '1', 0),
+      post('3000', '2', 0),
+      post('2000', '2', 0),
+    ], 3).map((item) => item.postId)).toEqual(['4000', '3000', '2000']);
+  });
+
+  it('ranks by post id, so old pinned posts at the top of the feed do not count as newest', () => {
+    // Real case: two 2025 posts shown first (no timestamp in the HTML) and newer posts below them.
+    const post = (postId: string, groupId: string, timestamp: number) => ({ postId, groupId, groupName: '', timestamp });
+    expect(selectNewestGroupPosts([
+      post('1165693572191998', '548', Date.now()),
+      post('1191293309632024', '548', Date.now() - 1),
+      post('1523200486441303', '548', 1797320000000),
+      post('1523185736442778', '548', 1797310000000),
+    ], 2).map((item) => item.postId)).toEqual(['1523200486441303', '1523185736442778']);
+  });
+});
+
+describe('countGroupPostLinks', () => {
+  it('counts distinct posts of the group from plain and JSON-escaped links', () => {
+    const html = [
+      '<a href="https://www.facebook.com/groups/548/posts/111/?__cft__=x">',
+      '<a href="/groups/548/permalink/222/">',
+      '"url":"https:\\/\\/www.facebook.com\\/groups\\/548\\/posts\\/333\\/"',
+      '<a href="/groups/548/posts/111/">',
+      '<a href="/groups/999/posts/444/">',
+    ].join('\n');
+    expect(countGroupPostLinks(html, '548')).toBe(3);
+  });
+});
+
+describe('summarizeJobErrors', () => {
+  it('lists each distinct error once without the post prefix', () => {
+    expect(summarizeJobErrors([
+      'Post 1, mẫu 1: Upload ảnh thất bại',
+      'Post 1, mẫu 2: Mutation returned no comment id',
+      'Post 2, mẫu 1: Upload ảnh thất bại',
+    ])).toBe('mẫu 1: Upload ảnh thất bại · mẫu 2: Mutation returned no comment id');
+  });
+
+  it('falls back when there is no error text', () => {
+    expect(summarizeJobErrors([])).toBe('Không rõ lỗi');
   });
 });

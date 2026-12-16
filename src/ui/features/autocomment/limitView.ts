@@ -59,3 +59,40 @@ export function limitStatus(q: AutoCommentQuotaView): { tone: LimitTone; text: s
   }
   return { tone: 'wait', text: `Hết đợt này, chạy tiếp lúc ${formatHHMM(q.batchEnd, q.batchStart)}` };
 }
+
+/**
+ * How many comments one flow wants per batch / per day versus the account's limits.
+ * `binding` names the limit the flow will hit first, or null when it fits.
+ */
+export function flowQuotaFit(
+  limits: AutoCommentLimitsDto,
+  flow: { schedule_minutes: number; max_posts_per_run: number; comment_count_per_post?: number },
+): { runsPerBatch: number; perRun: number; perBatch: number; perDay: number; binding: 'batch' | 'day' | null } {
+  const every = Math.max(1, flow.schedule_minutes || 1);
+  const perRun = Math.max(0, flow.max_posts_per_run || 0) * Math.max(1, flow.comment_count_per_post || 1);
+  const runsPerBatch = Math.max(1, Math.ceil((limits.batchHours * 60) / every));
+  const perBatch = runsPerBatch * perRun;
+  const perDay = Math.ceil(1440 / every) * perRun;
+  const binding = perBatch > limits.batchLimit ? 'batch' : perDay > limits.dailyLimit ? 'day' : null;
+  return { runsPerBatch, perRun, perBatch, perDay, binding };
+}
+
+/**
+ * Schedule that uses a batch's quota (and its share of the daily quota), spread evenly:
+ * at most one run per hour, each run commenting on an equal share of the batch's posts.
+ */
+export function autoSchedule(
+  limits: AutoCommentLimitsDto,
+  commentsPerPost = 1,
+): { max_posts_per_run: number; schedule_minutes: number } {
+  // The day's quota is shared evenly by its batches, so a small daily limit is not used up by morning.
+  const batchesPerDay = Math.ceil(24 / Math.max(1, limits.batchHours));
+  const budget = Math.min(limits.batchLimit, Math.floor(limits.dailyLimit / batchesPerDay));
+  const postsPerBatch = Math.max(1, Math.floor(budget / Math.max(1, commentsPerPost)));
+  const perRun = Math.ceil(postsPerBatch / Math.max(1, Math.min(postsPerBatch, limits.batchHours)));
+  const runs = Math.max(1, Math.floor(postsPerBatch / perRun));
+  return {
+    max_posts_per_run: perRun,
+    schedule_minutes: Math.max(10, Math.ceil((limits.batchHours * 60) / runs)),
+  };
+}

@@ -10,7 +10,7 @@ export interface AutoCommentLimits {
   batchLimit: number;
 }
 
-export const DEFAULT_AUTO_COMMENT_LIMITS: AutoCommentLimits = { dailyLimit: 30, batchHours: 5, batchLimit: 20 };
+export const DEFAULT_AUTO_COMMENT_LIMITS: AutoCommentLimits = { dailyLimit: 100, batchHours: 5, batchLimit: 20 };
 
 export interface AutoCommentQuota {
   limits: AutoCommentLimits;

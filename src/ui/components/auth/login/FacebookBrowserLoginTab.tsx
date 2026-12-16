@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '@/store/app/appStore';
 import { useAccountStore } from '@/store/accounts/accountStore';
-import type { BrowserLoginIpcEvent } from '@/lib/ipc';
+import ipc, { type BrowserLoginIpcEvent } from '@/lib/ipc';
 
 interface Props {
   onSuccess: () => void;
@@ -53,8 +53,10 @@ export default function FacebookBrowserLoginTab({ onSuccess, proxyId, onProxyCha
                 : `Đăng nhập thành công: ${event.name || event.facebookId}. Đã lưu cookie, cửa sổ trình duyệt vẫn mở, bạn tự đóng khi xong.`,
               'success',
             );
-            const res = await window.electronAPI.fb.getAccounts();
-            if (res?.success && res.accounts) setAccounts(res.accounts);
+            // The unified account list (all channels): fb.getAccounts returns only fb_accounts rows, without
+            // channel / zalo_id / full_name, which replaced every account with a nameless "Zalo" card
+            const res = await ipc.login?.getAccounts();
+            if (res?.accounts) setAccounts(res.accounts);
             onSuccess();
           } catch (err: any) {
             showNotification(`Lỗi: ${err?.message || 'Không rõ'}`, 'error');

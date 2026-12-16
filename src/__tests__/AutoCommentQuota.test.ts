@@ -16,13 +16,15 @@ const day = new Date(2026, 11, 15).getTime();
 const at = (h: number, m = 0) => new Date(2026, 11, 15, h, m).getTime();
 const rows = (n: number) => [{ comments: JSON.stringify(Array.from({ length: n }, (_, i) => `c${i}`)) }];
 
+const LIMITS_30 = { dailyLimit: 30, batchHours: 5, batchLimit: 20 };
+
 describe('limits settings', () => {
   it('uses a per-account settings key', () => {
     expect(limitsSettingKey('acc-1')).toBe('fb_auto_comment_limits_acc-1');
   });
 
-  it('defaults to 30 per day, 20 per 5-hour batch', () => {
-    expect(DEFAULT_AUTO_COMMENT_LIMITS).toEqual({ dailyLimit: 30, batchHours: 5, batchLimit: 20 });
+  it('defaults to 100 per day, 20 per 5-hour batch', () => {
+    expect(DEFAULT_AUTO_COMMENT_LIMITS).toEqual({ dailyLimit: 100, batchHours: 5, batchLimit: 20 });
     expect(parseLimits(null)).toEqual(DEFAULT_AUTO_COMMENT_LIMITS);
     expect(parseLimits('not json')).toEqual(DEFAULT_AUTO_COMMENT_LIMITS);
   });
@@ -69,7 +71,7 @@ describe('usage and quota', () => {
   });
 
   it('uses the tighter of day and batch remainder', () => {
-    const q = buildQuota(DEFAULT_AUTO_COMMENT_LIMITS, rows(25), rows(5), { start: at(10), end: at(15) });
+    const q = buildQuota(LIMITS_30, rows(25), rows(5), { start: at(10), end: at(15) });
     expect(q).toMatchObject({ dayUsed: 25, dayRemaining: 5, batchUsed: 5, batchRemaining: 15, remaining: 5 });
   });
 
@@ -85,13 +87,13 @@ describe('usage and quota', () => {
   });
 
   it('does not attempt a post needing more comments than remain', () => {
-    const q = buildQuota(DEFAULT_AUTO_COMMENT_LIMITS, rows(29), rows(19), { start: day, end: at(5) });
+    const q = buildQuota(LIMITS_30, rows(29), rows(19), { start: day, end: at(5) });
     expect(fitsQuota(q, 1)).toBe(true);
     expect(fitsQuota(q, 2)).toBe(false);
   });
 
   it('explains a daily cap', () => {
-    const q = buildQuota(DEFAULT_AUTO_COMMENT_LIMITS, rows(30), rows(10), { start: at(5), end: at(10) });
+    const q = buildQuota(LIMITS_30, rows(30), rows(10), { start: at(5), end: at(10) });
     expect(quotaBlockMessage(q)).toBe('Đã đạt giới hạn ngày (30/30)');
   });
 

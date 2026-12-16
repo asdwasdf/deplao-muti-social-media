@@ -4,7 +4,7 @@
  * Pattern: ipcMain.handle('fb:channel', async (_event, params) => { ... })
  */
 
-import { app, BrowserWindow, ipcMain as electronIpcMain, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain as electronIpcMain, type IpcMainInvokeEvent } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { v4 as uuid } from 'uuid';
@@ -33,6 +33,8 @@ import { createFacebookWakeReconnect, type FacebookWakeReconnect } from '../../.
 import { onSystemPower } from '../../../src/utils/startup/systemIdle';
 import { employeeRoutedIpcMain } from '../network/proxyHelper';
 import { tr } from '../../../src/shared/i18n';
+import { encodedLocalMediaUrl } from '../../../src/shared/media/localMediaUrl';
+import { importTemplateImage, resolveTemplateImage, saveGroupPostsJson } from '../../../src/services/facebook/autoCommentFiles';
 
 /**
  * Employee mode: `ipcMain.handle` in this file registers handlers wrapped by the employeeChannelRoutes table
@@ -1717,6 +1719,54 @@ export function registerFacebookIpc(): void {
       return { success: true, ...result };
     } catch (err: any) {
       return { success: false, state: 'unknown', error: err.message };
+    }
+  });
+
+  /** "Kiểm tra bài mới trong group": fetch a group's posts with the account's session and save them as JSON in Downloads. */
+  ipcMain.handle('fb:autoComment:fetchGroupPosts', async (_event, params: {
+    accountId: string; groupId: string; limit: number; feedType?: 'relevant' | 'recent_activity' | 'new_posts';
+  }) => {
+    try {
+      const { FacebookAutoCommentService } = require('../../../src/services/facebook/FacebookAutoCommentService');
+      const result = await FacebookAutoCommentService.getInstance().fetchGroupPostsForVerification(
+        resolveInternalId(params.accountId), params.groupId, params.limit, params.feedType,
+      );
+      return { success: true, ...(await saveGroupPostsJson(result, app.getPath('downloads'))) };
+    } catch (err: any) {
+      Logger.error(`[facebookIpc] fb:autoComment:fetchGroupPosts error: ${err?.message || err}`);
+      return { success: false, error: err?.message || String(err) };
+    }
+  });
+
+  /** Image of a comment template: the user picks a file, a copy goes into the managed folder (DB keeps the relative path). */
+  ipcMain.handle('fb:autoComment:selectTemplateImage', async (event) => {
+    try {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const options: Electron.OpenDialogOptions = {
+        title: tr('Chọn ảnh cho mẫu comment'),
+        properties: ['openFile'],
+        filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp'] }],
+      };
+      const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+      if (picked.canceled || !picked.filePaths[0]) return { success: false, canceled: true };
+      const { getAutoCommentImageDir } = require('../../../src/services/facebook/FacebookAutoCommentService');
+      const dest = await importTemplateImage(picked.filePaths[0], getAutoCommentImageDir());
+      return {
+        success: true,
+        attachment: { file_path: FileStorageService.toRelativePath(dest), preview_url: encodedLocalMediaUrl(dest) },
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('fb:autoComment:getTemplateImagePreview', async (_event, { filePath }: { filePath: string }) => {
+    try {
+      const { getAutoCommentImageDir } = require('../../../src/services/facebook/FacebookAutoCommentService');
+      const absolutePath = await resolveTemplateImage(FileStorageService.resolveAbsolutePath(filePath), getAutoCommentImageDir());
+      return { success: true, preview_url: encodedLocalMediaUrl(absolutePath) };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err) };
     }
   });
 

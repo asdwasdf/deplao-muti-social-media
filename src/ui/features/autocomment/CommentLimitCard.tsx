@@ -55,7 +55,14 @@ function NumberField({ label, hint, value, min, max, onChange }: {
   );
 }
 
-export default function CommentLimitCard({ accountId, refreshSignal }: { accountId: string; refreshSignal?: unknown }) {
+export default function CommentLimitCard({ accountId, refreshSignal, onQuota, onLimitsSaved }: {
+  accountId: string;
+  refreshSignal?: unknown;
+  /** Latest quota, so flow cards can check their schedule against the limits. */
+  onQuota?: (quota: AutoCommentQuotaView | null) => void;
+  /** Called after the user saves new limits, so flows can be re-planned against them. */
+  onLimitsSaved?: (limits: AutoCommentLimitsDto) => void | Promise<void>;
+}) {
   const [quota, setQuota] = useState<AutoCommentQuotaView | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ dailyLimit: '', batchLimit: '', batchHours: '' });
@@ -80,6 +87,8 @@ export default function CommentLimitCard({ accountId, refreshSignal }: { account
   }, [refresh]);
 
   useEffect(() => { refresh(); }, [refreshSignal, refresh]);
+
+  useEffect(() => { onQuota?.(quota); }, [quota, onQuota]);
 
   const startEdit = () => {
     if (!quota) return;
@@ -112,6 +121,7 @@ export default function CommentLimitCard({ accountId, refreshSignal }: { account
       }
       setEditing(false);
       await refresh();
+      if (r.limits) await onLimitsSaved?.(r.limits);
     } catch (err: any) {
       setError(err?.message || 'Không lưu được giới hạn');
     } finally {
@@ -166,9 +176,8 @@ export default function CommentLimitCard({ accountId, refreshSignal }: { account
           {segments.map((s) => (
             <div
               key={s.label}
-              title={s.label}
               style={{ width: `${s.widthPct}%` }}
-              className={`flex items-center justify-center text-[10px] tabular-nums border-r border-white last:border-r-0 ${
+              className={`flex items-center justify-center text-[11px] tabular-nums border-r border-white last:border-r-0 ${
                 s.state === 'current'
                   ? 'bg-[#DBEAFE] text-[#1D4ED8] font-semibold'
                   : s.state === 'past'
@@ -183,7 +192,7 @@ export default function CommentLimitCard({ accountId, refreshSignal }: { account
           <div className="absolute top-0 w-0.5 h-1.5 bg-[#2563EB] rounded-b" style={{ left: `${nowPct}%` }} aria-hidden />
           <div className="absolute bottom-0 w-0.5 h-1.5 bg-[#2563EB] rounded-t" style={{ left: `${nowPct}%` }} aria-hidden />
         </div>
-        <p className="text-[11px] text-[#94A3B8] mt-1.5">
+        <p className="text-xs text-[#64748B] mt-2">
           Mỗi đợt tối đa {quota.limits.batchLimit} comment, cứ {quota.limits.batchHours} tiếng một đợt từ 00:00; đợt chưa dùng hết không cộng dồn.
         </p>
       </div>

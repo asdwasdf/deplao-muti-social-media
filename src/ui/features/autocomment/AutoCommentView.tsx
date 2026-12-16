@@ -2,19 +2,26 @@
  * AutoCommentView.tsx
  * Multi-account Auto Comment dashboard.
  *
- * Layout:
- *  - Header: title + worker status badge
- *  - Account bar: account picker + per-account session badge + "Mở Browser" + "Thêm tài khoản"
- *  - Flow list: configs filtered by selected account
- *  - Flow detail (inline): config summary + recent jobs + "Lịch sử job" + per-job "Logs" modal
+ * One top-to-bottom flow, everything scoped to the selected account:
+ *  1. Header ("Tạo flow" is the page's only primary action) + worker status
+ *  2. Account bar: picker, session + browser badges, browser controls
+ *  3. Comment limits for that account (CommentLimitCard)
+ *  4. Flows of that account: summary, quota fit warning, run/stop/edit, job history + logs
+ *
+ * A flow is only comments + groups: posts per run and run interval are derived from the
+ * account's comment limits (autoSchedule) on save, so each batch's quota gets used up evenly.
+ *  5. Tools (collapsed): preview a group's newest posts
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
 import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { useAccountStore } from '@/store/accounts/accountStore';
+import { loadAutoCommentAccounts } from './loadAccounts';
 import { buildFacebookGroupPostUrl } from './postUrl';
 import CommentLimitCard from './CommentLimitCard';
+import { autoSchedule, flowQuotaFit, type AutoCommentQuotaView } from './limitView';
+import type { AutoCommentLimitsDto } from '@/lib/ipc';
 
 interface TemplateAttachment {
   file_path: string;
@@ -159,6 +166,8 @@ export const AutoCommentView: React.FC = () => {
   const [formEnabled, setFormEnabled] = useState(true);
   const [formGroupInput, setFormGroupInput] = useState('');
   const [formDocId, setFormDocId] = useState('');
+  // Comment limits of the form's account; the flow's schedule is derived from them on save.
+  const [formLimits, setFormLimits] = useState<AutoCommentLimitsDto | null>(null);
 
   // Multi-account selection
   const [selectedAccountId, setSelectedAccountId] = useState<string>('');
@@ -167,6 +176,9 @@ export const AutoCommentView: React.FC = () => {
   const [demoFeedType, setDemoFeedType] = useState<FacebookGroupFeedType>('new_posts');
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoResult, setDemoResult] = useState<GroupPostVerification | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  // Selected account's quota, reported by CommentLimitCard; flow cards check their schedule against it.
+  const [quota, setQuota] = useState<AutoCommentQuotaView | null>(null);
 
   // Per-account session state cache (probed via IPC)
   const [sessionStateByAccount, setSessionStateByAccount] = useState<Record<string, { state: SessionState; reason?: string }>>({});
@@ -190,12 +202,13 @@ export const AutoCommentView: React.FC = () => {
   const { setAccounts } = useAccountStore();
 
   const refreshAccounts = useCallback(async () => {
-    const r = await ipc.fb.getAccounts();
-    if (r?.success && r.accounts) {
-      setFbAccounts(r.accounts);
-      setAccounts(r.accounts);
-      setSelectedAccountId((prev) => prev || r.accounts?.[0]?.id || '');
+    // fb_accounts rows stay on this page; the app-wide store gets the unified list (see loadAccounts.ts)
+    const { fbAccounts: fbList, allAccounts } = await loadAutoCommentAccounts(ipc);
+    if (fbList) {
+      setFbAccounts(fbList);
+      setSelectedAccountId((prev) => prev || fbList[0]?.id || '');
     }
+    if (allAccounts) setAccounts(allAccounts);
   }, [setAccounts]);
 
   const refreshOpenBrowsers = useCallback(async () => {
@@ -254,6 +267,16 @@ export const AutoCommentView: React.FC = () => {
 
   // Probing once after accounts load. Re-probe when user changes account.
   useEffect(() => { refreshSessionStates(); }, [refreshSessionStates]);
+
+  useEffect(() => {
+    if (!isEditing || !formAccountId) return;
+    let alive = true;
+    setFormLimits(null);
+    ipc.autoComment.getQuota({ accountId: formAccountId })
+      .then((r) => { if (alive && r?.success && r.quota) setFormLimits(r.quota.limits); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [isEditing, formAccountId]);
 
   // Refresh jobs whenever the visible flow set changes.
   const visibleConfigIds = configs
@@ -365,8 +388,10 @@ export const AutoCommentView: React.FC = () => {
           attachment ? { file_path: attachment.file_path } : null
         )),
         group_ids: formGroupIds,
-        max_posts_per_run: formMaxPosts,
-        schedule_minutes: formSchedule,
+        // Derived from the account's limits; falls back to the stored values if they failed to load.
+        ...(formLimits
+          ? autoSchedule(formLimits, formCommentsPerPost)
+          : { max_posts_per_run: formMaxPosts, schedule_minutes: formSchedule }),
         enabled: formEnabled,
         doc_id_create_comment: formDocId.trim() || null,
         comment_count_per_post: formCommentsPerPost,
@@ -387,6 +412,22 @@ export const AutoCommentView: React.FC = () => {
       else setError(result.error || 'Lỗi xóa cấu hình');
     } catch (err: any) { setError(err.message); }
     finally { setLoading(false); setShowDeleteConfirm(null); }
+  };
+
+  // Re-derive flows' schedules from their account's current limits (skips flows already on plan).
+  const replanFlows = async (targets: AutoCommentConfig[], limits: AutoCommentLimitsDto) => {
+    setError(null);
+    try {
+      let changed = false;
+      for (const config of targets) {
+        const plan = autoSchedule(limits, config.comment_count_per_post || 1);
+        if (plan.max_posts_per_run === config.max_posts_per_run && plan.schedule_minutes === config.schedule_minutes) continue;
+        const result = await ipc.autoComment.saveConfig({ ...config, ...plan });
+        if (!result.success) { setError(result.error || 'Không xếp lại được lịch'); break; }
+        changed = true;
+      }
+      if (changed) await loadData();
+    } catch (err: any) { setError(err.message); }
   };
 
   const handleRunNow = async (configId: string) => {
@@ -499,16 +540,6 @@ export const AutoCommentView: React.FC = () => {
     } catch (err: any) { setError(err.message); }
   };
 
-  // ponytail: Debug - remove after capturing doc_ids
-  const handleDebugDumpCookie = async (accountId: string) => {
-    if (!accountId) return;
-    try {
-      const r = await ipc.autoComment.debugDumpCookie({ accountId });
-      if (r.success) alert(`Đã dump cookie ra:\n${r.path}`);
-      else setError(r.error || 'Lỗi dump cookie');
-    } catch (err: any) { setError(err.message); }
-  };
-
   const handleAddAccount = () => {
     setAddAccountModalOpen(true);
   };
@@ -533,25 +564,6 @@ export const AutoCommentView: React.FC = () => {
 
   // ─── Comment template form helpers ─────────────────────────────────────────
   // Đổi tổng số mẫu (N). Mỗi phần tử = 1 textarea riêng.
-  const setTemplateCount = (next: number) => {
-    const n = Math.max(1, Math.floor(Number(next) || 1));
-    if (n === formCommentTemplates.length) return;
-    if (n < formCommentTemplates.length) {
-      const removed = formCommentTemplates.slice(n);
-      if (removed.some((template) => template.trim().length > 0) || formCommentAttachments.slice(n).some(Boolean)) {
-        const ok = confirm(`Xoá ${formCommentTemplates.length - n} mẫu cuối và ảnh đính kèm của chúng?`);
-        if (!ok) return;
-      }
-    }
-    setFormCommentTemplates((current) => (
-      n > current.length ? [...current, ...Array(n - current.length).fill('')] : current.slice(0, n)
-    ));
-    setFormCommentAttachments((current) => (
-      n > current.length ? [...current, ...Array(n - current.length).fill(null)] : current.slice(0, n)
-    ));
-    setFormCommentsPerPost((current) => Math.min(current, n));
-  };
-
   const updateTemplate = (idx: number, val: string) => {
     setFormCommentTemplates((cur) => cur.map((t, i) => (i === idx ? val : t)));
   };
@@ -600,7 +612,7 @@ export const AutoCommentView: React.FC = () => {
   // ─── EDIT MODE ────────────────────────────────────────────────────────────────
   if (isEditing) {
     return (
-      <div className="h-full overflow-y-auto bg-[#F8FAFC]">
+      <div className="h-full overflow-y-auto bg-[#F8FAFC] text-[#0F172A]" style={{ colorScheme: 'light' }}>
         <div className="max-w-[880px] mx-auto px-4 md:px-6 py-8" style={{ paddingBottom: '120px' }}>
           {/* Header */}
           <div className="mb-8">
@@ -614,7 +626,7 @@ export const AutoCommentView: React.FC = () => {
             <h1 className="text-2xl font-semibold text-[#0F172A]">
               {selectedConfig ? 'Chỉnh sửa Auto Comment' : 'Tạo Auto Comment mới'}
             </h1>
-            <p className="text-[#64748B] mt-1">Thiết lập tài khoản, nội dung bình luận, nhóm và lịch chạy.</p>
+            <p className="text-[#64748B] mt-1">Chỉ cần nhập lời comment và group. Lịch chạy tự xếp theo giới hạn comment của tài khoản.</p>
           </div>
 
           {/* Error */}
@@ -655,71 +667,6 @@ export const AutoCommentView: React.FC = () => {
                 <span className="ml-auto text-sm text-[#64748B]">{formCommentTemplates.length} mẫu</span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-                <div>
-                  <label className="block text-sm font-medium text-[#0F172A] mb-2">
-                    Số lượng mẫu bình luận
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    className="w-full h-11 px-4 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
-                    value={formCommentTemplates.length}
-                    onChange={(e) => setTemplateCount(parseInt(e.target.value, 10) || 1)}
-                    aria-label="Số lượng mẫu bình luận"
-                  />
-                  <p className="text-xs text-[#94A3B8] mt-2">Số nội dung bạn chuẩn bị sẵn.</p>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-[#0F172A] mb-2">
-                    Số bình luận trên mỗi bài
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={formCommentTemplates.length}
-                    className="w-full h-11 px-4 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
-                    value={formCommentsPerPost}
-                    onChange={(e) => {
-                      const v = Math.max(1, parseInt(e.target.value, 10) || 1);
-                      setFormCommentsPerPost(Math.min(v, formCommentTemplates.length));
-                    }}
-                    aria-label="Số bình luận trên mỗi bài"
-                  />
-                  <p className="text-xs text-[#94A3B8] mt-2">
-                    Số comment thực sự đăng / 1 bài viết. Tối đa = số mẫu hiện có.
-                  </p>
-                </div>
-              </div>
-
-              <div className="mb-4">
-                <label className="block text-sm font-medium text-[#0F172A] mb-2">
-                  Cách dùng mẫu
-                </label>
-                <div className="flex items-center gap-2">
-                  <label className="flex items-center gap-2 px-3 h-10 rounded-lg border border-[#E2E8F0] cursor-pointer text-sm hover:bg-[#F8FAFC]">
-                    <input
-                      type="radio"
-                      name="pickMode"
-                      className="accent-[#2563EB]"
-                      checked={formPickMode === 'sequential'}
-                      onChange={() => setFormPickMode('sequential')}
-                    />
-                    <span>Theo thứ tự (1→2→… quay vòng)</span>
-                  </label>
-                  <label className="flex items-center gap-2 px-3 h-10 rounded-lg border border-[#E2E8F0] cursor-pointer text-sm hover:bg-[#F8FAFC]">
-                    <input
-                      type="radio"
-                      name="pickMode"
-                      className="accent-[#2563EB]"
-                      checked={formPickMode === 'random'}
-                      onChange={() => setFormPickMode('random')}
-                    />
-                    <span>Ngẫu nhiên (không trùng trong 1 bài)</span>
-                  </label>
-                </div>
-              </div>
-
               <div className="space-y-3">
                 {formCommentTemplates.map((tpl, idx) => (
                   <div key={idx} className="border border-[#E2E8F0] rounded-lg p-3 bg-[#F8FAFC]">
@@ -742,7 +689,7 @@ export const AutoCommentView: React.FC = () => {
                       </button>
                     </div>
                     <textarea
-                      className="w-full px-3 py-2 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm font-mono leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
+                      className="w-full px-3 py-2 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm leading-relaxed resize-none focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
                       style={{ minHeight: '88px' }}
                       placeholder="Nội dung mẫu — có thể gồm nhiều dòng, emoji, link…"
                       value={tpl}
@@ -789,6 +736,70 @@ export const AutoCommentView: React.FC = () => {
                   <span>Thêm mẫu</span>
                 </button>
               </div>
+
+              {/* Only meaningful with 2+ templates: with one, every post gets that one comment */}
+              {formCommentTemplates.length >= 2 && (
+                <div className="mt-5 pt-5 border-t border-[#E2E8F0] space-y-4">
+                  <div>
+                    <label className="block text-sm font-medium text-[#0F172A] mb-2">Số bình luận trên mỗi bài</label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={formCommentTemplates.length}
+                        className="w-24 h-11 px-4 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
+                        value={formCommentsPerPost}
+                        onChange={(e) => {
+                          const v = Math.max(1, parseInt(e.target.value, 10) || 1);
+                          setFormCommentsPerPost(Math.min(v, formCommentTemplates.length));
+                        }}
+                        aria-label="Số bình luận trên mỗi bài"
+                      />
+                      <span className="text-sm text-[#64748B]">/ {formCommentTemplates.length} mẫu</span>
+                    </div>
+                    <p className="text-xs text-[#94A3B8] mt-2">Số comment đăng vào mỗi bài viết, mỗi comment dùng một mẫu khác nhau.</p>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-[#0F172A] mb-2">Cách chọn mẫu</label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <label
+                        className={`flex items-start gap-2.5 px-3 py-2.5 rounded-lg border cursor-pointer transition-colors ${
+                          formPickMode === 'sequential' ? 'border-[#2563EB] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="pickMode"
+                          className="mt-0.5 accent-[#2563EB]"
+                          checked={formPickMode === 'sequential'}
+                          onChange={() => setFormPickMode('sequential')}
+                        />
+                        <span>
+                          <span className="block text-sm font-medium text-[#0F172A]">Theo thứ tự</span>
+                          <span className="block text-xs text-[#64748B] mt-0.5">Mẫu 1 → 2 → … rồi quay lại từ đầu.</span>
+                        </span>
+                      </label>
+                      <label
+                        className={`flex items-start gap-2.5 px-3 py-2.5 rounded-lg border cursor-pointer transition-colors ${
+                          formPickMode === 'random' ? 'border-[#2563EB] bg-[#EFF6FF]' : 'border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <input
+                          type="radio"
+                          name="pickMode"
+                          className="mt-0.5 accent-[#2563EB]"
+                          checked={formPickMode === 'random'}
+                          onChange={() => setFormPickMode('random')}
+                        />
+                        <span>
+                          <span className="block text-sm font-medium text-[#0F172A]">Ngẫu nhiên</span>
+                          <span className="block text-xs text-[#64748B] mt-0.5">Chọn ngẫu nhiên, không trùng mẫu trong cùng một bài.</span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Section 3 - Groups */}
@@ -841,50 +852,26 @@ export const AutoCommentView: React.FC = () => {
                 <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] flex items-center justify-center text-[#2563EB]">
                   <IconSettings />
                 </div>
-                <h2 className="text-base font-semibold text-[#0F172A]">Cài đặt tự động</h2>
+                <h2 className="text-base font-semibold text-[#0F172A]">Lịch chạy (tự động)</h2>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div>
-                  <label className="block text-sm font-medium text-[#0F172A] mb-2">Số bài viết mỗi lần</label>
-                  <input
-                    type="number"
-                    className="w-full h-11 px-4 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
-                    value={formMaxPosts}
-                    onChange={(e) => setFormMaxPosts(Math.max(1, parseInt(e.target.value) || 1))}
-                    min={1}
-                  />
-                  <p className="text-xs text-[#94A3B8] mt-2">Số bài viết tối đa được xử lý trong một lượt.</p>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-[#0F172A] mb-2">Chu kỳ tự động</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      className="flex-1 h-11 px-4 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
-                      value={formSchedule}
-                      onChange={(e) => setFormSchedule(Math.max(10, parseInt(e.target.value) || 60))}
-                      min={10}
-                    />
-                    <span className="text-sm text-[#64748B]">phút</span>
+              {formLimits ? (() => {
+                const plan = autoSchedule(formLimits, formCommentsPerPost);
+                const perBatch = flowQuotaFit(formLimits, { ...plan, comment_count_per_post: formCommentsPerPost }).perBatch;
+                return (
+                  <div className="text-sm text-[#334155] space-y-1">
+                    <p>
+                      Cứ <b>{plan.schedule_minutes} phút</b> chạy một lần, mỗi lần comment <b>{plan.max_posts_per_run} bài</b> mới
+                      {formCommentsPerPost > 1 && <> × {formCommentsPerPost} comment</>}.
+                    </p>
+                    <p className="text-[#64748B]">
+                      Dùng ~{Math.min(perBatch, formLimits.batchLimit)}/{formLimits.batchLimit} comment mỗi đợt {formLimits.batchHours} tiếng, tối đa {formLimits.dailyLimit}/ngày.
+                      Đổi giới hạn ở màn danh sách (Chỉnh giới hạn).
+                    </p>
                   </div>
-                  <p className="text-xs text-[#94A3B8] mt-2">Khoảng thời gian giữa các lượt chạy.</p>
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-[#0F172A] mb-2">
-                    Doc ID override <span className="text-[#94A3B8] font-normal">(tùy chọn)</span>
-                  </label>
-                  <input
-                    type="text"
-                    className="w-full h-11 px-4 rounded-lg border border-[#E2E8F0] bg-white text-[#0F172A] text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#2563EB] focus:border-transparent transition-all"
-                    value={formDocId}
-                    onChange={(e) => setFormDocId(e.target.value)}
-                    placeholder="Để trống = dùng mặc định"
-                  />
-                  <p className="text-xs text-[#94A3B8] mt-2">
-                    Chỉ đổi khi Facebook rotate doc_id. Mở Chrome đã login FB → F12 Network → filter graphql → comment thử → copy <code className="bg-slate-100 px-1 rounded">doc_id</code> từ Payload.
-                  </p>
-                </div>
-              </div>
+                );
+              })() : (
+                <p className="text-sm text-[#94A3B8]">Đang tải giới hạn comment của tài khoản…</p>
+              )}
             </div>
 
             {/* Enable Toggle */}
@@ -945,6 +932,7 @@ export const AutoCommentView: React.FC = () => {
     : configs;
   const selectedAccount = selectedAccountId ? accountMap.get(selectedAccountId) : null;
   const sessionForSelected = selectedAccountId ? sessionStateByAccount[selectedAccountId] : null;
+  const otherOpenBrowsers = Array.from(openBrowsers).filter((aid) => aid !== selectedAccountId && accountMap.has(aid));
 
   const sessionBadge = (state: SessionState | undefined, reason?: string) => {
     switch (state) {
@@ -978,7 +966,7 @@ export const AutoCommentView: React.FC = () => {
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-[#F8FAFC]">
+    <div className="h-full overflow-y-auto bg-[#F8FAFC] text-[#0F172A]" style={{ colorScheme: 'light' }}>
       <div className="max-w-5xl mx-auto px-4 md:px-6 py-8 pb-12">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
@@ -1037,8 +1025,9 @@ export const AutoCommentView: React.FC = () => {
           >
             {fbAccounts.length === 0 && <option value="">— chưa có tài khoản —</option>}
             {fbAccounts.map((acc) => {
-              const st = sessionStateByAccount[acc.id]?.state || 'unknown';
-              const label = `${acc.name || acc.facebook_id || acc.id.slice(0, 8)} · ${st}`;
+              const st = sessionStateByAccount[acc.id]?.state;
+              const warn = st === 'expired' ? ' · cookie hết hạn' : st === 'cookie_missing' ? ' · chưa có cookie' : '';
+              const label = `${acc.name || acc.facebook_id || acc.id.slice(0, 8)}${warn}`;
               return <option key={acc.id} value={acc.id}>{label}</option>;
             })}
           </select>
@@ -1062,33 +1051,23 @@ export const AutoCommentView: React.FC = () => {
             <button
               onClick={() => selectedAccountId && handleOpenBrowserForAccount(selectedAccountId)}
               disabled={!selectedAccountId}
-              className="h-10 px-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-700 text-sm font-medium hover:bg-amber-100 transition-colors disabled:opacity-50"
-              title="Mở Chromium với cookie đã lưu của tài khoản đang chọn"
+              className="h-9 px-3 rounded-lg border border-[#E2E8F0] bg-white text-[#334155] text-sm font-medium hover:bg-[#F8FAFC] transition-colors disabled:opacity-50"
+              title="Mở Chromium bằng cookie đã lưu của tài khoản đang chọn"
             >
-              🐞 {openBrowsers.has(selectedAccountId) ? 'Focus Browser' : 'Mở Browser'}
+              {openBrowsers.has(selectedAccountId) ? 'Xem browser' : 'Mở browser'}
             </button>
             {openBrowsers.has(selectedAccountId) && (
               <button
                 onClick={() => selectedAccountId && handleCloseBrowserForAccount(selectedAccountId)}
-                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-slate-600 text-sm font-medium hover:bg-slate-50 transition-colors"
+                className="h-9 px-3 rounded-lg border border-[#E2E8F0] bg-white text-[#334155] text-sm font-medium hover:bg-[#F8FAFC] transition-colors"
                 title="Đóng browser của tài khoản đang chọn"
               >
-                ✕ Đóng
-              </button>
-            )}
-            {/* ponytail: Dump cookie — remove after capturing doc_ids */}
-            {selectedAccountId && (
-              <button
-                onClick={() => handleDebugDumpCookie(selectedAccountId)}
-                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-slate-600 text-sm font-medium hover:bg-slate-50 transition-colors"
-                title="Dump cookie ra file"
-              >
-                📋
+                Đóng browser
               </button>
             )}
             <button
               onClick={handleAddAccount}
-              className="h-10 px-4 rounded-lg bg-[#2563EB] text-white text-sm font-medium hover:bg-[#1D4ED8] transition-colors flex items-center gap-2"
+              className="h-9 px-3 rounded-lg border border-[#E2E8F0] bg-white text-[#334155] text-sm font-medium hover:bg-[#F8FAFC] transition-colors flex items-center gap-2"
             >
               <IconPlus />
               <span>Thêm tài khoản</span>
@@ -1096,114 +1075,28 @@ export const AutoCommentView: React.FC = () => {
           </div>
         </div>
 
-        {selectedAccountId && <CommentLimitCard accountId={selectedAccountId} refreshSignal={jobsByConfig} />}
-
-        {/* Demo cào bài mới theo Group ID */}
-        {fbAccounts.length > 0 && (
-          <div className="mb-6 bg-white rounded-xl border border-[#E2E8F0] p-5">
-            <div className="flex items-start justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-base font-semibold text-[#0F172A]">Kiểm tra bài mới trong group</h2>
-                <p className="text-xs text-[#64748B] mt-1">Dùng session tài khoản đang chọn. Kết quả tự lưu thành JSON trong Downloads.</p>
-              </div>
-              {demoResult && (
-                <button
-                  onClick={() => window.electronAPI.shell.openPath(demoResult.filePath)}
-                  className="h-9 px-3 rounded-lg border border-[#E2E8F0] text-[#2563EB] text-sm font-medium hover:bg-[#EFF6FF]"
-                >
-                  Mở file JSON
-                </button>
-              )}
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-[1fr_180px_120px_auto] gap-3">
-              <input
-                value={demoGroupId}
-                onChange={(event) => setDemoGroupId(event.target.value)}
-                onKeyDown={(event) => event.key === 'Enter' && handleFetchGroupPosts()}
-                placeholder="Group ID hoặc URL group"
-                className="h-11 px-4 rounded-lg border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
-                aria-label="Group ID cần kiểm tra"
-              />
-              <select
-                value={demoFeedType}
-                onChange={(event) => setDemoFeedType(event.target.value as FacebookGroupFeedType)}
-                className="h-11 px-3 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
-                aria-label="Loại feed Facebook"
-              >
-                <option value="relevant">Phù hợp nhất</option>
-                <option value="recent_activity">Hoạt động gần đây</option>
-                <option value="new_posts">Bài viết mới</option>
-              </select>
-              <input
-                type="number"
-                min={1}
-                max={100}
-                value={demoPostLimit}
-                onChange={(event) => setDemoPostLimit(Math.min(100, Math.max(1, parseInt(event.target.value, 10) || 1)))}
-                className="h-11 px-4 rounded-lg border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
-                aria-label="Số bài mới cần cào"
-              />
-              <button
-                onClick={handleFetchGroupPosts}
-                disabled={demoLoading || !selectedAccountId}
-                className="h-11 px-5 rounded-lg bg-[#2563EB] text-white text-sm font-medium hover:bg-[#1D4ED8] disabled:opacity-50"
-              >
-                {demoLoading ? 'Đang cào…' : 'Cào bài mới'}
-              </button>
-            </div>
-
-            {demoResult && (
-              <div className="mt-4">
-                <p className="text-xs text-[#64748B] mb-2">
-                  Feed: {demoResult.feedType === 'relevant' ? 'Phù hợp nhất' : demoResult.feedType === 'recent_activity' ? 'Hoạt động gần đây' : 'Bài viết mới'} · Lấy được {demoResult.posts.length} bài lúc {new Date(demoResult.fetchedAt).toLocaleString('vi-VN')} · {demoResult.filePath}
-                </p>
-                {demoResult.posts.length === 0 ? (
-                  <p className="p-3 rounded-lg bg-amber-50 text-amber-700 text-sm">Không tìm thấy bài. Kiểm tra quyền xem group và session tài khoản.</p>
-                ) : (
-                  <div className="max-h-72 overflow-auto border border-[#E2E8F0] rounded-lg">
-                    <table className="w-full text-sm">
-                      <thead className="sticky top-0 bg-[#F8FAFC] text-left text-xs text-[#64748B]">
-                        <tr><th className="p-3">#</th><th className="p-3">Post ID</th><th className="p-3">Thời gian</th><th className="p-3">Kiểm tra</th></tr>
-                      </thead>
-                      <tbody>
-                        {demoResult.posts.map((post, index) => (
-                          <tr key={post.postId} className="border-t border-[#E2E8F0]">
-                            <td className="p-3 text-[#64748B]">{index + 1}</td>
-                            <td className="p-3 font-mono text-xs text-[#0F172A]">{post.postId}</td>
-                            <td className="p-3 text-xs text-[#64748B]">{new Date(post.timestamp).toLocaleString('vi-VN')}</td>
-                            <td className="p-3">
-                              <button
-                                onClick={() => handleOpenPostWithAccount(post.url)}
-                                className="text-[#2563EB] hover:underline text-xs"
-                                title="Mở tab mới bằng cookie của tài khoản Facebook đang chọn"
-                              >
-                                Mở bằng tài khoản này
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+        {selectedAccountId && (
+          <CommentLimitCard
+            accountId={selectedAccountId}
+            refreshSignal={jobsByConfig}
+            onQuota={setQuota}
+            onLimitsSaved={(limits) => replanFlows(configs.filter((c) => c.account_id === selectedAccountId), limits)}
+          />
         )}
 
-        {/* Open browser indicator (others) */}
-        {openBrowsers.size > 0 && (
+        {/* Browsers open for other accounts (the selected one shows its own badge in the account bar) */}
+        {otherOpenBrowsers.length > 0 && (
           <div className="mb-4 text-xs text-[#64748B] flex items-center gap-2 flex-wrap">
-            <span>Browser đang mở cho:</span>
-            {Array.from(openBrowsers).map((aid) => {
+            <span>Browser cũng đang mở cho:</span>
+            {otherOpenBrowsers.map((aid) => {
               const acc = accountMap.get(aid);
               if (!acc) return null;
-              const isSelected = aid === selectedAccountId;
               return (
                 <button
                   key={aid}
                   onClick={() => setSelectedAccountId(aid)}
-                  className={`px-2 py-0.5 rounded-full ${isSelected ? 'bg-[#2563EB] text-white' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'}`}
+                  className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  title="Chuyển sang tài khoản này"
                 >
                   {acc.name || acc.id.slice(0, 8)}
                 </button>
@@ -1292,34 +1185,29 @@ export const AutoCommentView: React.FC = () => {
         {/* Flow cards */}
         {!loading && visibleConfigs.length > 0 && (
           <div className="space-y-4">
-            {visibleConfigs.map((config) => {
+            {visibleConfigs.map((config, flowIndex) => {
               const account = accountMap.get(config.account_id);
               const isActive = activeConfigId === config.id;
               const jobs = jobsByConfig[config.id] || [];
               const latestJob = jobs[0];
               const hasActiveJob = jobs.some((j) => j.status === 'running' || j.status === 'pending');
+              const fit = quota && config.account_id === selectedAccountId ? flowQuotaFit(quota.limits, config) : null;
+              const planned = quota ? autoSchedule(quota.limits, config.comment_count_per_post || 1) : null;
+              // Only offer a re-plan when it would change something.
+              const offPlan = Boolean(planned && (planned.max_posts_per_run !== config.max_posts_per_run || planned.schedule_minutes !== config.schedule_minutes));
               return (
                 <div key={config.id} className="bg-white rounded-xl border border-[#E2E8F0] overflow-hidden">
                   {/* Flow row */}
                   <div className="p-5">
                     <div className="flex items-center gap-3 mb-3 flex-wrap">
                       <h3 className="text-base font-semibold text-[#0F172A]">
-                        {account?.name || config.account_id.slice(0, 8)}
+                        {config.account_id === selectedAccountId
+                          ? `Flow ${flowIndex + 1}`
+                          : account?.name || config.account_id.slice(0, 8)}
                       </h3>
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${config.enabled ? 'bg-green-100 text-green-700' : 'bg-[#F1F5F9] text-[#64748B]'}`}>
                         {config.enabled ? 'Đang bật' : 'Tắt'}
                       </span>
-                      {config.doc_id_create_comment && (
-                        <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-amber-100 text-amber-700" title={config.doc_id_create_comment}>
-                          Custom doc_id
-                        </span>
-                      )}
-                      {hasActiveJob && (
-                        <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-700 flex items-center gap-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />
-                          Có job đang chạy
-                        </span>
-                      )}
                       <button
                         onClick={() => setActiveConfigId(isActive ? null : config.id)}
                         className="ml-auto text-xs text-[#2563EB] hover:underline"
@@ -1338,20 +1226,41 @@ export const AutoCommentView: React.FC = () => {
                         <p className="font-medium text-[#0F172A]">{config.group_ids.length} nhóm</p>
                       </div>
                       <div>
-                        <p className="text-xs text-[#94A3B8]">Bài/lần</p>
-                        <p className="font-medium text-[#0F172A]">{config.max_posts_per_run}</p>
+                        <p className="text-xs text-[#94A3B8]">Lịch tự động</p>
+                        <p className="font-medium text-[#0F172A]">{config.max_posts_per_run} bài / {config.schedule_minutes} phút</p>
                       </div>
                       <div>
-                        <p className="text-xs text-[#94A3B8]">Chu kỳ</p>
-                        <p className="font-medium text-[#0F172A]">{config.schedule_minutes} phút</p>
+                        <p className="text-xs text-[#94A3B8]">Mỗi bài</p>
+                        <p className="font-medium text-[#0F172A]">{config.comment_count_per_post || 1} comment</p>
                       </div>
                     </div>
+
+                    {config.enabled && offPlan && fit && quota && (
+                      <div className="mb-3 px-3 py-2 rounded-lg bg-amber-50 text-amber-800 text-xs flex items-center gap-3 flex-wrap">
+                        <span className="flex-1 min-w-[240px]">
+                          {fit.binding
+                            ? <>Lịch này lệch với giới hạn: cần ~{fit.binding === 'batch' ? `${fit.perBatch} comment/đợt, giới hạn ${quota.limits.batchLimit}` : `${fit.perDay} comment/ngày, giới hạn ${quota.limits.dailyLimit}`}. Job sẽ dồn comment đầu {fit.binding === 'batch' ? 'đợt' : 'ngày'} rồi đứng chờ.</>
+                            : <>Lịch này chưa dùng hết giới hạn hiện tại ({quota.limits.batchLimit}/đợt, {quota.limits.dailyLimit}/ngày).</>}
+                        </span>
+                        <button
+                          onClick={() => replanFlows([config], quota.limits)}
+                          className="h-7 px-3 rounded-lg bg-amber-200 text-amber-900 font-medium hover:bg-amber-300"
+                        >
+                          Tự xếp lại lịch
+                        </button>
+                      </div>
+                    )}
 
                     {latestJob && (
                       <div className="mb-3 text-xs text-[#64748B]">
                         Job gần nhất: {(() => {
                           const b = jobStatusBadge(latestJob.status);
-                          return <span className={`ml-1 px-2 py-0.5 rounded-full font-medium ${b.cls}`}>{b.text}</span>;
+                          return (
+                            <span className={`ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-medium ${b.cls}`}>
+                              {latestJob.status === 'running' && <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse" />}
+                              {b.text}
+                            </span>
+                          );
                         })()}
                         {' · '}
                         {new Date(latestJob.scheduled_at).toLocaleString('vi-VN')}
@@ -1386,13 +1295,6 @@ export const AutoCommentView: React.FC = () => {
                       >
                         Sửa
                       </button>
-                      <button
-                        onClick={() => handleViewLegacyLogs(config.id)}
-                        className="h-9 px-4 rounded-lg border border-[#E2E8F0] text-[#64748B] text-sm hover:bg-[#F8FAFC] transition-colors"
-                        title="Logs (legacy): tất cả log từ trước khi schema job_id ra mắt"
-                      >
-                        Logs (legacy)
-                      </button>
                       {showDeleteConfirm === config.id ? (
                         <div className="flex gap-1">
                           <button
@@ -1423,7 +1325,16 @@ export const AutoCommentView: React.FC = () => {
                   {isActive && (
                     <div className="border-t border-[#E2E8F0] bg-[#F8FAFC]">
                       <div className="p-4">
-                        <p className="text-sm font-medium text-[#0F172A] mb-2">Lịch sử job (5 gần nhất)</p>
+                        <div className="flex items-center justify-between mb-2">
+                          <p className="text-sm font-medium text-[#0F172A]">Lịch sử job (5 gần nhất)</p>
+                          <button
+                            onClick={() => handleViewLegacyLogs(config.id)}
+                            className="text-xs text-[#64748B] hover:text-[#2563EB] hover:underline"
+                            title="Log ghi trước khi có lịch sử theo job"
+                          >
+                            Log cũ
+                          </button>
+                        </div>
                         {jobs.length === 0 ? (
                           <p className="text-xs text-[#94A3B8]">Chưa chạy job nào cho flow này.</p>
                         ) : (
@@ -1485,6 +1396,113 @@ export const AutoCommentView: React.FC = () => {
               );
             })}
           </div>
+        )}
+
+        {/* Tools: preview a group's newest posts (does not change any flow) */}
+        {fbAccounts.length > 0 && (
+          <section className="mt-6 bg-white rounded-xl border border-[#E2E8F0]">
+            <button
+              onClick={() => setToolsOpen((v) => !v)}
+              className="w-full px-5 py-4 flex items-center justify-between text-left"
+              aria-expanded={toolsOpen}
+            >
+              <div>
+                <h2 className="text-base font-semibold text-[#0F172A]">Xem thử bài mới trong group</h2>
+                <p className="text-sm text-[#64748B] mt-0.5">Công cụ kiểm tra bằng tài khoản đang chọn. Không thay đổi flow nào.</p>
+              </div>
+              <span className="text-sm text-[#2563EB]">{toolsOpen ? 'Thu gọn' : 'Mở ▾'}</span>
+            </button>
+
+            {toolsOpen && (
+              <div className="px-5 pb-5 border-t border-[#F1F5F9] pt-4">
+                <div className="grid grid-cols-1 md:grid-cols-[1fr_180px_120px_auto] gap-3">
+                  <input
+                    value={demoGroupId}
+                    onChange={(event) => setDemoGroupId(event.target.value)}
+                    onKeyDown={(event) => event.key === 'Enter' && handleFetchGroupPosts()}
+                    placeholder="Group ID hoặc URL group"
+                    className="h-10 px-3 rounded-lg border border-[#E2E8F0] text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                    aria-label="Group ID cần xem thử"
+                  />
+                  <select
+                    value={demoFeedType}
+                    onChange={(event) => setDemoFeedType(event.target.value as FacebookGroupFeedType)}
+                    className="h-10 px-3 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                    aria-label="Loại feed Facebook"
+                  >
+                    <option value="relevant">Phù hợp nhất</option>
+                    <option value="recent_activity">Hoạt động gần đây</option>
+                    <option value="new_posts">Bài viết mới</option>
+                  </select>
+                  <label className="flex items-center gap-2 text-sm text-[#64748B]">
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={demoPostLimit}
+                      onChange={(event) => setDemoPostLimit(Math.min(100, Math.max(1, parseInt(event.target.value, 10) || 1)))}
+                      className="h-10 w-16 px-2 rounded-lg border border-[#E2E8F0] text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2563EB]"
+                      aria-label="Số bài xem thử"
+                    />
+                    bài
+                  </label>
+                  <button
+                    onClick={handleFetchGroupPosts}
+                    disabled={demoLoading || !selectedAccountId}
+                    className="h-10 px-4 rounded-lg border border-[#2563EB] text-[#2563EB] text-sm font-medium hover:bg-[#EFF6FF] disabled:opacity-50"
+                  >
+                    {demoLoading ? 'Đang lấy…' : 'Xem thử'}
+                  </button>
+                </div>
+
+                {demoResult && (
+                  <div className="mt-4">
+                    <div className="flex items-center justify-between gap-3 mb-2">
+                      <p className="text-xs text-[#64748B] truncate">
+                        {demoResult.posts.length} bài · {demoResult.feedType === 'relevant' ? 'Phù hợp nhất' : demoResult.feedType === 'recent_activity' ? 'Hoạt động gần đây' : 'Bài viết mới'} · lúc {new Date(demoResult.fetchedAt).toLocaleTimeString('vi-VN')}
+                      </p>
+                      <button
+                        onClick={() => window.electronAPI.shell.openPath(demoResult.filePath)}
+                        className="shrink-0 text-xs text-[#2563EB] hover:underline"
+                        title={demoResult.filePath}
+                      >
+                        Mở file JSON
+                      </button>
+                    </div>
+                    {demoResult.posts.length === 0 ? (
+                      <p className="p-3 rounded-lg bg-amber-50 text-amber-700 text-sm">Không tìm thấy bài. Kiểm tra quyền xem group và session tài khoản.</p>
+                    ) : (
+                      <div className="max-h-72 overflow-auto border border-[#E2E8F0] rounded-lg">
+                        <table className="w-full text-sm">
+                          <thead className="sticky top-0 bg-[#F8FAFC] text-left text-xs text-[#64748B]">
+                            <tr><th className="px-3 py-2">#</th><th className="px-3 py-2">Post ID</th><th className="px-3 py-2">Thời gian</th><th className="px-3 py-2" /></tr>
+                          </thead>
+                          <tbody>
+                            {demoResult.posts.map((post, index) => (
+                              <tr key={post.postId} className="border-t border-[#E2E8F0]">
+                                <td className="px-3 py-2 text-xs text-[#64748B]">{index + 1}</td>
+                                <td className="px-3 py-2 font-mono text-xs text-[#0F172A]">{post.postId}</td>
+                                <td className="px-3 py-2 text-xs text-[#64748B]">{post.timestamp ? new Date(post.timestamp).toLocaleString('vi-VN') : '—'}</td>
+                                <td className="px-3 py-2 text-right">
+                                  <button
+                                    onClick={() => handleOpenPostWithAccount(post.url)}
+                                    className="text-[#2563EB] hover:underline text-xs"
+                                    title={`Mở bài trong browser của ${selectedAccount?.name || 'tài khoản đang chọn'}`}
+                                  >
+                                    Mở bài
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         )}
 
         {/* Job logs modal */}

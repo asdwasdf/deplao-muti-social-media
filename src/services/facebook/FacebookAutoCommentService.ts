@@ -13,6 +13,8 @@
 
 import DatabaseService from '../database/DatabaseService';
 import FacebookService from './FacebookService';
+import { countGroupPostLinks, renderGroupFeed } from './BrowserDebugService';
+import { withBrowserCommenter, type BrowserCommenter } from './autoCommentBrowser';
 import { secureGet } from '../secure/SecureSettingsService';
 import Logger from '../../utils/Logger';
 import { v4 as uuid } from 'uuid';
@@ -25,8 +27,6 @@ import {
 } from '../../models/autoComment';
 import axios from 'axios';
 import { buildFormData, buildGraphQLRequest, buildPostConfig, parseFBResponse, jsonMinimal, getNextReqId } from './FacebookUtils';
-import { assertFacebookMutationSuccess } from './FacebookGraphQLResult';
-import { uploadAttachment } from './send/FacebookAttachment';
 import { isManagedAutoCommentImagePath, validateAutoCommentImageFile } from './AutoCommentImage';
 import {
   AutoCommentLimits,
@@ -50,22 +50,8 @@ import { fbUserAgent } from './accountDevice';
 const GRAPHQL_URL = 'https://www.facebook.com/webgraphql/mutation/';
 
 // ─── Doc IDs + Friendly names (captured từ browser DevTools) ────────────────
-// Nếu comment thất bại với lỗi "Invalid value ... passed to argument feedback_id"
-// hoặc "field_exception" trên useCometUFICreateCommentMutation → FB đã rotate doc_id.
-// Cách capture mới: mở post trong Chrome đã login FB → F12 Network → filter graphql →
-// comment thử 1 chữ "ok" bằng tay → click request → copy doc_id từ Payload.
-// Update dòng bên dưới rồi build lại.
-const DOC_ID_CREATE_COMMENT = '29732233479699606';
 const DOC_ID_GROUP_ROOT = '4901247942874490';
-const FRIENDLY_CREATE_COMMENT = 'useCometUFICreateCommentMutation';
 const FRIENDLY_GROUP_ROOT = 'GroupsCometQuery';
-
-export function buildCommentAttachments(
-  attachmentId?: string | number,
-): null | Array<{ photo: { id: string } }> {
-  const id = String(attachmentId ?? '').trim();
-  return id ? [{ photo: { id } }] : null;
-}
 
 function fbCookieKey(accountId: string): string {
   return `fb_cookie_${accountId}`;
@@ -111,7 +97,7 @@ export function listAttachmentPaths(raw: unknown): string[] {
 }
 
 /** Ảnh mẫu nằm trong media của workspace hiện tại; DB lưu path tương đối. */
-function getAutoCommentImageDir(): string {
+export function getAutoCommentImageDir(): string {
   const FileStorageService = require('../file/FileStorageService').default;
   return path.join(FileStorageService.getBaseDir(), 'auto-comment-images');
 }
@@ -340,7 +326,7 @@ export class FacebookAutoCommentService {
       errorSummary = 'Đã huỷ bởi người dùng';
     } else if (!result.success) {
       finalStatus = 'failed';
-      errorSummary = (result.errors[0] || 'Không rõ lỗi').slice(0, 500);
+      errorSummary = summarizeJobErrors(result.errors);
     }
 
     this.updateJob(jobId, {
@@ -705,14 +691,8 @@ export class FacebookAutoCommentService {
     // Track posts đã comment để tránh spam cùng 1 post
     const commentedPosts = new Set<string>();
 
-    // Resolve doc_id once per config. Operator can override per-config in DB
-    // when Facebook rotates the mutation's doc_id; otherwise fall back to the
-    // hardcoded default captured from a working browser request.
-    const resolvedDocId = (config.doc_id_create_comment || '').trim() || DOC_ID_CREATE_COMMENT;
-    if (resolvedDocId !== DOC_ID_CREATE_COMMENT) {
-      Logger.log(`[FacebookAutoCommentService] Using custom doc_id from config: ${resolvedDocId}`);
-    }
-
+    // Comments go through the account's own browser profile: one page for the whole job.
+    const postAll = async (commenter: BrowserCommenter) => {
     for (const post of sortedPosts) {
       if (jobId && this.cancelFlags.get(jobId)) {
         result.success = false;
@@ -742,6 +722,7 @@ export class FacebookAutoCommentService {
       }
 
       const postedComments: string[] = [];
+      const commentErrors: string[] = [];
       let hasError = false;
 
       // Chọn tối đa `perPost` mẫu cho bài này theo pickMode.
@@ -763,11 +744,9 @@ export class FacebookAutoCommentService {
 
         try {
           const commentResult = await this.commentOnPost(
-            service,
-            post.postId,
+            commenter,
+            post,
             commentText,
-            post.groupId,
-            resolvedDocId,
             template.attachment?.file_path,
           );
 
@@ -777,6 +756,7 @@ export class FacebookAutoCommentService {
           } else {
             hasError = true;
             const error = commentResult.error || 'Comment failed';
+            commentErrors.push(`Mẫu ${picks[i] + 1}: ${error}`);
             Logger.warn(`[FacebookAutoCommentService] Comment ${i + 1} failed: ${error}`);
             result.errors.push(`Post ${post.postId}, mẫu ${picks[i] + 1}: ${error}`);
           }
@@ -787,6 +767,7 @@ export class FacebookAutoCommentService {
           }
         } catch (err: any) {
           Logger.error(`[FacebookAutoCommentService] Error posting comment ${i + 1}: ${err.message}`);
+          commentErrors.push(`Mẫu ${picks[i] + 1}: ${err.message}`);
           hasError = true;
         }
       }
@@ -802,8 +783,9 @@ export class FacebookAutoCommentService {
         post_id: post.postId,
         comments: postedComments,
         status: logStatus,
+        // The real per-template errors, so the job's log shows why a post failed.
         error: logStatus === 'failed'
-          ? (postedComments.length === 0 ? 'No comment posted' : 'Some comments failed')
+          ? (commentErrors.join('; ') || (postedComments.length === 0 ? 'No comment posted' : 'Some comments failed')).slice(0, 500)
           : undefined,
         executed_at: Date.now(),
       };
@@ -827,6 +809,15 @@ export class FacebookAutoCommentService {
 
       // Delay giữa các bài viết
       await this.delay(3000);
+    }
+    };
+    if (sortedPosts.length > 0) {
+      try {
+        await withBrowserCommenter(config.account_id, postAll);
+      } catch (err: any) {
+        result.success = false;
+        result.errors.push(`Không mở được browser của tài khoản: ${err.message}`);
+      }
     }
 
     if (!quotaMessage && !hasReachedAutoCommentTarget(successfulPosts, config.max_posts_per_run)) {
@@ -895,8 +886,28 @@ export class FacebookAutoCommentService {
         `posts:${count(/(?:\/|\\\/)posts(?:\/|\\\/)/g)},storyFbid:${count(/story_fbid/g)},postId:${count(/post_id/g)}}`
       );
 
-      // No headless-browser fallback: opening a fresh Chromium with the account's cookie on every run
-      // looks to Facebook like a new device logging in (and it bypassed the account's proxy).
+      if (posts.length >= limit) return selectNewestGroupPosts(posts, limit);
+
+      // The plain HTML carries only the first few server-rendered stories. Scroll the feed in the
+      // account's own browser profile (its proxy and device, never a fresh cookie-injected browser).
+      const rendered = await renderGroupFeed(accountId, feedUrl, {
+        maxScrolls: Math.min(30, Math.max(4, Math.ceil(limit / 2))),
+        scrollDelayMs: 1500,
+        stableScrolls: 3,
+        isEnough: (markup) => countGroupPostLinks(markup, groupId) >= limit,
+      });
+      if (rendered.success && rendered.html) {
+        const renderedPosts = this.parseWwwGroupFeed(rendered.html, groupId);
+        Logger.log(
+          `[AutoComment] browser group=${groupId} feedReady=${!!rendered.feedReady} scrolls=${rendered.scrolls} ` +
+          `htmlLen=${rendered.html.length} posts=${renderedPosts.length} (html=${posts.length})`
+        );
+        const merged = selectNewestGroupPosts([...posts, ...renderedPosts], limit);
+        if (merged.length > 0) return merged;
+      } else if (rendered.error) {
+        Logger.warn(`[AutoComment] browser group=${groupId} failed: ${rendered.error}`);
+        if (rendered.error.includes('không có quyền xem group')) throw new Error(rendered.error);
+      }
       if (posts.length > 0) return selectNewestGroupPosts(posts, limit);
 
       // Diagnostic — detect login page (tight check, không match incidental text trong HTML)
@@ -970,164 +981,40 @@ export class FacebookAutoCommentService {
     }
   }
 
-  /** Comment lên bài viết */
-  private async commentOnPost(service: FacebookService, postId: string, text: string, groupId?: string, docId?: string, imagePath?: string): Promise<{ success: boolean; error?: string }> {
-    try {
-      return await this.commentViaGraphQL(service, postId, text, groupId, docId, imagePath);
-    } catch (err: any) {
-      Logger.error(`[AutoComment.commentOnPost] post=${postId} threw: ${err.message}`);
-      return { success: false, error: err.message };
+  /** Comment lên bài viết, qua browser của tài khoản. */
+  private async commentOnPost(
+    commenter: BrowserCommenter,
+    post: GroupPost,
+    text: string,
+    imagePath?: string,
+  ): Promise<{ success: boolean; error?: string }> {
+    let absoluteImage: string | undefined;
+    if (imagePath) {
+      absoluteImage = resolveAutoCommentImagePath(imagePath);
+      if (!fs.existsSync(absoluteImage)) return { success: false, error: 'Không tìm thấy ảnh đính kèm' };
+      const imageError = await validateAutoCommentImageFile(absoluteImage, getAutoCommentImageDir());
+      if (imageError) return { success: false, error: imageError };
     }
-  }
-
-  /** Strip for(;;); prefix AND unwrap {"__ar":..,"payload":..} envelope.
-   *  Use this for auto-comment responses — the existing parseFBResponse in FacebookUtils
-   *  does not unwrap the envelope, which causes checks like `result.data.X` to always miss.
-   */
-  private parseMutationResponse(text: string): any {
-    const cleaned = String(text || '').replace(/^for\s*\(;;\);/, '').trim();
-    let parsed: any;
-    try {
-      parsed = JSON.parse(cleaned);
-    } catch {
-      return null;
-    }
-    if (parsed && typeof parsed === 'object' && parsed.payload && typeof parsed.payload === 'object') {
-      return parsed.payload;
-    }
-    return parsed;
-  }
-
-  /** Comment qua GraphQL mutation */
-  private async commentViaGraphQL(service: FacebookService, postId: string, text: string, groupId?: string, docId?: string, imagePath?: string): Promise<{ success: boolean; error?: string }> {
-    try {
-      const cookie = secureGet(fbCookieKey(service['accountId']));
-      if (!cookie) return { success: false, error: 'No cookie' };
-
-      const dataFB = service['dataFB'];
-      if (!dataFB) return { success: false, error: 'Session not initialized' };
-      if (!dataFB.lsd) return { success: false, error: 'LSD missing — re-login required' };
-
-      let attachments: ReturnType<typeof buildCommentAttachments> = null;
-      if (imagePath) {
-        const absolutePath = resolveAutoCommentImagePath(imagePath);
-        if (!fs.existsSync(absolutePath)) return { success: false, error: 'Không tìm thấy ảnh đính kèm' };
-        const imageError = await validateAutoCommentImageFile(absolutePath, getAutoCommentImageDir());
-        if (imageError) return { success: false, error: imageError };
-        const uploaded = await uploadAttachment(dataFB, absolutePath, service['httpsAgent']);
-        attachments = buildCommentAttachments(uploaded?.attachmentId);
-        if (!attachments) return { success: false, error: 'Upload ảnh thất bại' };
-      }
-
-      // FB expects feedback_id as base64("feedback:<postId>"), not the raw numeric id.
-      // Capture from working browser request: "ZmVlZGJhY2s6MTQ2MTMxNTQxMjYyOTgxMQ==" → "feedback:1461315412629811".
-      const feedbackIdB64 = Buffer.from(`feedback:${postId}`, 'utf8').toString('base64');
-
-      // Per working DevTools capture, useCometUFICreateCommentMutation requires:
-      //  - top-level: groupID, feedLocation, feedbackSource, renderLocation, scale, useDefaultActor,
-      //    focusCommentID, translationType, canUseNicknameOnComet, several __relay_internal__pv__ flags
-      //  - input.*: feedback_id (base64), message.ranges, attribution_id_v2, tracking, idempotence_token,
-      //    session_id, feedback_source, formatting_style, is_inline_vote_enabled_for_qna, vod_video_timestamp
-      const variables: Record<string, any> = {
-        feedLocation: 'POST_PERMALINK_DIALOG',
-        feedbackSource: 2,
-        groupID: groupId || null,
-        renderLocation: null,
-        scale: 1,
-        useDefaultActor: false,
-        focusCommentID: null,
-        translationType: 'AUTO_TRANSLATE',
-        canUseNicknameOnComet: false,
-        __relay_internal__pv__groups_comet_use_glvrelayprovider: false,
-        __relay_internal__pv__CometUFICommentActionLinksRewriteEnabledrelayprovider: true,
-        __relay_internal__pv__CometUFICommentAvatarStickerAnimatedImagerelayprovider: false,
-        __relay_internal__pv__IsWorkUserrelayprovider: false,
-        __relay_internal__pv__CometUFICommentAutoTranslationTyperelayprovider: 'AUTO_TRANSLATE',
-        input: {
-          client_mutation_id: Math.random().toString(36).substring(2),
-          feedback_id: feedbackIdB64,
-          message: { ranges: [], text },
-          attachments,
-          formatting_style: null,
-          is_inline_vote_enabled_for_qna: false,
-          vod_video_timestamp: null,
-          is_tracking_encrypted: true,
-          tracking: [],
-          feedback_source: 'OBJECT',
-          idempotence_token: `client:${uuid()}`,
-          session_id: uuid(),
-          attribution_id_v2: `CometGroupDiscussionRoot.react,comet.group,${Date.now()},${Math.floor(Math.random() * 1000000)}${groupId ? ',' + groupId : ''},,`,
-        },
-      };
-
-      const { url, body, headers } = buildGraphQLRequest(dataFB, cookie, {
-        friendlyName: FRIENDLY_CREATE_COMMENT,
-        docId: docId || DOC_ID_CREATE_COMMENT,
-        variables,
-      });
-
-      const response = await axios.post(url, body, { headers, timeout: 30000, ...this.network(service) });
-
-      const result = this.parseMutationResponse(response.data);
-      assertFacebookMutationSuccess(FRIENDLY_CREATE_COMMENT, result);
-
-      // Success signals from useCometUFICreateCommentMutation response:
-      //  - feedback_comment_edge.node.id  → the just-created comment (most reliable)
-      //  - comment_rendering_instance.comments.total_count > 0  → at least one comment exists
-      // FB renders `comments_disabled_notice_renderer` even for normal posts (placeholder),
-      // so we cannot use that to detect disabled.
-      const newCommentId = result?.data?.comment_create?.feedback_comment_edge?.node?.id
-        || result?.data?.comment_create?.comment?.id
-        || result?.data?.comment_create?.feedback?.id
-        || result?.data?.comment_create?.id
-        || result?.data?.feedback_create?.comment?.id
-        || null;
-      const totalComments = result?.data?.comment_create?.feedback?.comment_rendering_instance?.comments?.total_count;
-      const commentsDisabled = totalComments === 0
-        && !result?.data?.comment_create?.feedback_comment_edge;
-      Logger.log(
-        `[AutoComment.mutation.parsed] post=${postId} ` +
-        `newCommentId=${newCommentId || 'NONE'} totalComments=${totalComments} ` +
-        `disabled=${commentsDisabled}`
-      );
-
-      if (newCommentId) {
-        return { success: true };
-      }
-
-      if (commentsDisabled) {
-        return { success: false, error: 'Comments are disabled on this post' };
-      }
-
-      return { success: false, error: 'Mutation returned no comment id (filtered, rotated doc_id, or unknown error)' };
-    } catch (err: any) {
-      this.logGraphQLError(FRIENDLY_CREATE_COMMENT, DOC_ID_CREATE_COMMENT, err, `post=${postId}`);
-      return { success: false, error: err.message };
-    }
-  }
-
-  /** Log 1 dòng gọn cho trial-and-error debug — user paste cho mình diagnose */
-  private logGraphQLError(op: string, docId: string, err: any, context: string): void {
-    const status = err.response?.status ?? '?';
-    const code = err.code ?? 'unknown';
-    const body = (err.response?.data ?? err.message ?? '').toString().slice(0, 200);
-    Logger.error(
-      `[AutoComment.graphql] op=${op} doc_id=${docId} ctx=${context} ` +
-      `status=${status} code=${code} msg="${err.message}" body=${body}`
+    const postUrl = buildGroupPostUrl(post.groupId, post.postId);
+    const result = await commenter.comment({ postUrl, text, imagePath: absoluteImage });
+    Logger.log(
+      `[AutoComment.browser] post=${post.postId} image=${absoluteImage ? 'yes' : 'no'} ` +
+      `ok=${result.success} commentId=${result.commentId || 'none'}${result.error ? ` error="${result.error}"` : ''}`
     );
+    return result;
   }
 
   /** Kiểm tra đã comment bài này chưa.
-   *  Trả về true nếu có bất kỳ log nào (success hoặc failed) trong 24h.
-   *  ponytail: dùng status IN ('success','failed') thay vì chỉ success
-   *  để nếu comment thất bại 1 lần, các job sau không spam thử lại cùng post.
+   *  Trả về true nếu flow đã đăng được ít nhất 1 comment vào bài này trong 24h (kể cả khi mẫu khác lỗi).
+   *  Bài không đăng được comment nào được thử lại ở lần chạy sau.
    */
   private async hasCommentedRecently(configId: string, postId: string): Promise<boolean> {
     try {
       const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
       const row = DatabaseService.getInstance().queryOne<any>(
         `SELECT id FROM fb_auto_comment_logs
-         WHERE config_id = ? AND post_id = ? AND status IN ('success','failed') AND executed_at > ?
+         WHERE config_id = ? AND post_id = ? AND executed_at > ?
+           AND (status = 'success' OR (comments IS NOT NULL AND comments NOT IN ('', '[]')))
          LIMIT 1`,
         [configId, postId, oneDayAgo]
       );
@@ -1354,6 +1241,16 @@ export class FacebookAutoCommentService {
   }
 }
 
+/** A failed job's error line: each distinct error once, without the per-post prefix, capped for the DB. */
+export function summarizeJobErrors(errors: string[]): string {
+  const distinct = Array.from(new Set(errors.map((e) => e.replace(/^Post \d+,\s*/, '').trim()).filter(Boolean)));
+  return (distinct.join(' · ') || 'Không rõ lỗi').slice(0, 500);
+}
+
+export function buildGroupPostUrl(groupId: string, postId: string): string {
+  return `https://www.facebook.com/groups/${encodeURIComponent(groupId)}/permalink/${encodeURIComponent(postId)}/`;
+}
+
 export function getAutoCommentCandidateLimit(target: number): number {
   return Math.max(0, target) * 3;
 }
@@ -1405,19 +1302,18 @@ export function buildGroupPostVerification(input: {
     postCount: input.posts.length,
     posts: input.posts.map((post) => ({
       ...post,
-      url: `https://www.facebook.com/groups/${encodeURIComponent(post.groupId)}/permalink/${encodeURIComponent(post.postId)}/`,
+      url: buildGroupPostUrl(post.groupId, post.postId),
     })),
   };
 }
 
 export function normalizeScannedGroupPosts(items: any[], groupId: string, limit: number): GroupPost[] {
-  const now = Date.now();
-  return selectNewestGroupPosts(items.flatMap((item, index) => {
+  return selectNewestGroupPosts(items.flatMap((item) => {
     const postId = String(item?.postId || '').trim();
     if (!/^\d+$/.test(postId)) return [];
     const raw = Number(item?.timestamp);
     const parsed = raw > 0 && raw < 10_000_000_000 ? raw * 1000 : raw;
-    const timestamp = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : now - index;
+    const timestamp = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
     return [{ postId, groupId, groupName: '', timestamp }];
   }), limit);
 }
@@ -1429,9 +1325,20 @@ export function selectNewestGroupPosts(posts: GroupPost[], limit: number): Group
     const previous = newestById.get(post.postId);
     if (!previous || post.timestamp > previous.timestamp) newestById.set(post.postId, post);
   }
+  // Facebook post ids grow with posting time, so the largest ids are the newest posts. Timestamps are
+  // not used for ranking: the feed HTML often lacks them, and pinned/featured old posts sit at its top.
   return Array.from(newestById.values())
-    .sort((a, b) => b.timestamp - a.timestamp)
+    .sort((a, b) => comparePostIdsDesc(a.postId, b.postId))
     .slice(0, Math.max(0, limit));
+}
+
+function comparePostIdsDesc(a: string, b: string): number {
+  const numeric = /^\d+$/;
+  if (numeric.test(a) && numeric.test(b)) {
+    if (a.length !== b.length) return b.length - a.length;
+    return a < b ? 1 : a > b ? -1 : 0;
+  }
+  return a < b ? 1 : a > b ? -1 : 0;
 }
 
 /**
@@ -1549,7 +1456,7 @@ export function extractPostIdsFromWwwFeed(html: string, groupId: string): GroupP
       && parsedTimestamp > 0
       && parsedTimestamp <= Date.now() + 24 * 60 * 60 * 1000
       ? parsedTimestamp
-      : Date.now() - i;
+      : 0; // unknown: never invent one, it would make an old post look new
     push(candidate.postId, timestamp);
   }
 
