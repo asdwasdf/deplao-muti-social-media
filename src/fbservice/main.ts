@@ -36,6 +36,16 @@ function healthAnswers(port: number, token: string, timeoutMs = 2000): Promise<b
   });
 }
 
+/**
+ * Service diagnostics. Deliberately not console.*: production builds run scripts/strip-console.js over
+ * dist-electron, which would silently drop these lines from fb-service.log. Written via process.stdout so
+ * teeToLog() captures them.
+ */
+function slog(...args: any[]): void {
+  const text = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? (a.stack || a.message) : (() => { try { return JSON.stringify(a); } catch { return String(a); } })())).join(' ');
+  try { process.stdout.write(text + '\n'); } catch { /* ignore */ }
+}
+
 /** Appends everything the process prints (including Logger output) to the service log. */
 function teeToLog(file: string): { close(): Promise<void> } {
   const stream = fs.createWriteStream(file, { flags: 'a' });
@@ -93,7 +103,7 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
 
   const existing = readLock(paths.lock);
   if (existing && existing.pid !== process.pid && pidAlive(existing.pid) && await healthAnswers(existing.port, bootstrap.token)) {
-    console.error(`[FbService] already running (pid ${existing.pid})`);
+    slog(`[FbService] already running (pid ${existing.pid})`);
     await log.close();
     return EXIT_ALREADY_RUNNING;
   }
@@ -106,14 +116,14 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
   let api: ReturnType<typeof createApiServer> | null = null;
   const sigTerm = () => { void shutdown('SIGTERM'); };
   const sigInt = () => { void shutdown('SIGINT'); };
-  const onUncaught = (e: unknown) => console.error('[FbService] uncaughtException', e);
-  const onRejection = (e: unknown) => console.error('[FbService] unhandledRejection', e);
+  const onUncaught = (e: unknown) => slog('[FbService] uncaughtException', e);
+  const onRejection = (e: unknown) => slog('[FbService] unhandledRejection', e);
   const shutdown = async (reason: string) => {
     if (stopping) return;
     stopping = true;
-    console.log(`[FbService] stopping (${reason})`);
+    slog(`[FbService] stopping (${reason})`);
     try { await api?.close(); } catch { /* ignore */ }
-    try { await app?.stop(); } catch (e) { console.error('[FbService] stop error', e); }
+    try { await app?.stop(); } catch (e) { slog('[FbService] stop error', e); }
     // Last thing before exit, so a startup still in flight cannot recreate it (it checks `stopping`)
     try { fs.rmSync(paths.lock, { force: true }); } catch { /* ignore */ }
     await log.close();
@@ -141,10 +151,10 @@ export async function runService(bootstrap: Bootstrap, overrides: RunServiceOver
     const tmp = path.join(paths.root, `service.json.${process.pid}.tmp`);
     fs.writeFileSync(tmp, JSON.stringify(info), { mode: 0o600 });
     fs.renameSync(tmp, paths.lock);
-    console.log(`[FbService] listening on 127.0.0.1:${port} (pid ${process.pid})`);
+    slog(`[FbService] listening on 127.0.0.1:${port} (pid ${process.pid})`);
   } catch (err) {
     stopping = true;
-    console.error(`[FbService] startup failed: ${(err as any)?.message || err}`);
+    slog(`[FbService] startup failed: ${(err as any)?.message || err}`);
     try { await api?.close(); } catch { /* ignore */ }
     try { await app?.stop(); } catch { /* ignore */ }
     process.off('SIGTERM', sigTerm);
@@ -161,7 +171,7 @@ if (require.main === module) {
     .then((line) => runService(parseBootstrap(line)))
     .then((code) => { if (typeof code === 'number') process.exit(code); })
     .catch((e) => {
-      console.error(`[FbService] failed to start: ${e?.message || e}`);
+      slog(`[FbService] failed to start: ${e?.message || e}`);
       process.exit(1);
     });
 }
