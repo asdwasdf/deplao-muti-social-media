@@ -39,7 +39,10 @@ function session(accountId: string): SeedingSession {
   };
 }
 
-function setup(getSession: (accountId: string) => Promise<SeedingSession> = async (id) => session(id)) {
+function setup(
+  getSession: (accountId: string) => Promise<SeedingSession> = async (id) => session(id),
+  emit?: (e: AutoCommentEvent) => void,
+) {
   const db = openServiceDatabase(':memory:', nodeSqliteDriver);
   const events: AutoCommentEvent[] = [];
   const sessions: SessionProvider & { calls: string[] } = {
@@ -55,7 +58,7 @@ function setup(getSession: (accountId: string) => Promise<SeedingSession> = asyn
     browser,
     imageDir: () => os.tmpdir(),
     postsDir: () => os.tmpdir(),
-    emit: (e) => events.push(e),
+    emit: emit ?? ((e) => events.push(e)),
   };
   const service = new FacebookAutoCommentService(deps);
   jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
@@ -117,9 +120,37 @@ test('a flow whose account has no cookie is skipped by the worker', async () => 
   expect(service.getJobs()).toEqual([]);
 });
 
+test('a flow whose seeding account no longer exists is skipped; a verified one is enqueued', async () => {
+  const { service, db } = setup();
+  current = service;
+  db.run(`INSERT INTO seeding_accounts (id, facebook_id, health, created_at) VALUES ('acc-ok', '200', 'verified', 0)`);
+  for (const [id, acc] of [['cfg-gone', 'acc-gone'], ['cfg-ok', 'acc-ok']]) {
+    db.run(
+      `INSERT INTO fb_auto_comment_configs (id, workspace_id, account_id, comments, group_ids, max_posts_per_run,
+         schedule_minutes, enabled, created_at, updated_at) VALUES (?, '', ?, '["hi"]', ?, 1, 1, 1, 0, 0)`,
+      [id, acc, JSON.stringify([GROUP])],
+    );
+  }
+  jest.spyOn(service, 'enqueueJob').mockResolvedValue('job');
+  await (service as any).enqueueDueJobs();
+  expect((service.enqueueJob as jest.Mock).mock.calls).toEqual([['cfg-ok', 'scheduled']]);
+});
+
+test('a throwing emit never wedges a job or the account queue', async () => {
+  const { service } = setup(undefined, () => { throw new Error('listener down'); });
+  current = service;
+  const id = service.saveConfig(flow());
+  service.stop();
+  const first = await service.runJobNow(id);
+  expect((await waitTerminal(service, first.jobId)).status).toBe('success');
+  const second = await service.runJobNow(id);
+  expect((await waitTerminal(service, second.jobId)).status).toBe('success');
+  expect(service.getWorkerStatus().runningCount).toBe(0);
+});
+
 test('an expired session fails only that account\'s job and reports its health', async () => {
   const { service, events } = setup(async (id) => {
-    if (id === 'acc-a') throw new SessionError('Cookie hết hạn', 'expired');
+    if (id === 'acc-a') throw new SessionError('boom', 'expired');
     return session(id);
   });
   current = service;

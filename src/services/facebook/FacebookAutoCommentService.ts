@@ -164,6 +164,8 @@ export class FacebookAutoCommentService {
   private nextRunAt: number = 0;
   /** Interrupted jobs are recovered once per process, never while a job of this process may be running. */
   private recovered = false;
+  /** Last time comment usage was pruned (by deps.now); pruning runs at most once a day. */
+  private lastPruneAt = 0;
   private readonly db: SqlStore;
   private readonly now: () => number;
 
@@ -179,17 +181,12 @@ export class FacebookAutoCommentService {
     if (!this.recovered) {
       this.recovered = true;
       recoverInterruptedAutoCommentJobs(this.db, this.now());
-      try {
-        // Only today's and the current batch's usage is ever read; keep two days.
-        pruneCommentUsage((sql, params) => this.db.run(sql, params), this.now() - 2 * 86_400_000);
-      } catch (err: any) {
-        Logger.warn(`[FacebookAutoCommentService] Usage prune failed: ${err.message}`);
-      }
     }
+    this.pruneUsageDaily();
     this.workerEnabled = true;
     this.lastTickError = '';
     Logger.log('[FacebookAutoCommentService] Worker started');
-    this.deps.emit({ type: 'worker', running: true });
+    this.safeEmit({ type: 'worker', running: true });
     this.scheduleNextTick();
   }
 
@@ -201,7 +198,7 @@ export class FacebookAutoCommentService {
     const wasRunning = this.workerEnabled;
     this.workerEnabled = false;
     Logger.log('[FacebookAutoCommentService] Worker stopped');
-    if (wasRunning) this.deps.emit({ type: 'worker', running: false });
+    if (wasRunning) this.safeEmit({ type: 'worker', running: false });
   }
 
   /**
@@ -223,10 +220,32 @@ export class FacebookAutoCommentService {
     this.workerTimer = setTimeout(() => this.tick(), minMs);
   }
 
+  /** Only today's and the current batch's usage is ever read; keep two days, pruned at most once a day. */
+  private pruneUsageDaily(): void {
+    const now = this.now();
+    if (this.lastPruneAt && now - this.lastPruneAt < 86_400_000) return;
+    this.lastPruneAt = now;
+    try {
+      pruneCommentUsage((sql, params) => this.db.run(sql, params), now - 2 * 86_400_000);
+    } catch (err: any) {
+      Logger.warn(`[FacebookAutoCommentService] Usage prune failed: ${err.message}`);
+    }
+  }
+
+  /** Host listeners must never break the engine: a throwing emit is logged and ignored. */
+  private safeEmit(e: AutoCommentEvent): void {
+    try {
+      this.deps.emit(e);
+    } catch (err: any) {
+      Logger.warn(`[FacebookAutoCommentService] emit(${e.type}) failed: ${err?.message || err}`);
+    }
+  }
+
   private async tick(): Promise<void> {
     if (!this.workerEnabled) return;
     this.lastTickAt = Date.now();
     this.lastRunAt = this.lastTickAt;
+    this.pruneUsageDaily();
     try {
       await this.enqueueDueJobs();
     } catch (err: any) {
@@ -245,9 +264,10 @@ export class FacebookAutoCommentService {
     const configs = this.getAllEnabledConfigs();
     const now = this.now();
     for (const config of configs) {
-      // Skip flows without a seeding account, or whose account has no cookie.
+      // Skip flows without a seeding account, whose account no longer exists, or whose account has no cookie.
       if (!config.account_id) continue;
-      if (this.accountHealth(config.account_id) === 'cookie_missing') continue;
+      const health = this.accountHealth(config.account_id);
+      if (health === undefined || health === 'cookie_missing') continue;
       // Not enough daily / batch quota for one post of this flow: wait for the next batch or day
       // (no job row, no feed fetch).
       if (!fitsQuota(this.getQuota(config.account_id), commentsPerPost(config))) continue;
@@ -424,14 +444,14 @@ export class FacebookAutoCommentService {
       return await this.deps.sessions.get(accountId);
     } catch (err: any) {
       if (err instanceof SessionError) {
-        this.deps.emit({ type: 'account-health', accountId, state: err.health, reason: err.message });
+        this.safeEmit({ type: 'account-health', accountId, state: err.health, reason: err.message });
         throw new Error(sessionErrorMessage(err));
       }
       throw err;
     }
   }
 
-  /** Last known health of a seeding account (the service's seeding_accounts table), if it is known. */
+  /** Health of a seeding account (the service's seeding_accounts table); undefined when the account does not exist. */
   private accountHealth(accountId: string): AccountSessionState | undefined {
     try {
       return this.db.queryOne<{ health: AccountSessionState }>(
@@ -592,7 +612,7 @@ export class FacebookAutoCommentService {
 
   private emitJob(jobId: string): void {
     const job = this.getJob(jobId);
-    if (job) this.deps.emit({ type: 'job', job });
+    if (job) this.safeEmit({ type: 'job', job });
   }
 
   // ─── Configs / logs (unchanged behavior) ──────────────────────────────────
@@ -1298,7 +1318,7 @@ export class FacebookAutoCommentService {
   async checkAccountSession(accountId: string): Promise<{ state: AccountSessionState; reason?: string }> {
     try {
       const result = await this.deps.sessions.check(accountId);
-      this.deps.emit({ type: 'account-health', accountId, state: result.state, ...(result.reason ? { reason: result.reason } : {}) });
+      this.safeEmit({ type: 'account-health', accountId, state: result.state, ...(result.reason ? { reason: result.reason } : {}) });
       return result;
     } catch (err: any) {
       return { state: 'unknown', reason: err.message };
