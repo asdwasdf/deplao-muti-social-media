@@ -127,3 +127,50 @@ describe('FB Service process', () => {
     expect(fs.existsSync(path.join(dir, 'service.json'))).toBe(false);
   });
 });
+
+describe('runService startup failure', () => {
+  it('stops the app and rejects when app.start throws', async () => {
+    const { runService } = require('../fbservice/main');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fbsvc-'));
+    const stop = jest.fn(async () => {});
+    const fake = () => ({ methods: {}, events: new (require('events').EventEmitter)(), start: async () => { throw new Error('boom'); }, stop, runningJobs: () => 0 });
+    const spy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(runService(
+        { dataDir: dir, key: randomBytes(32).toString('base64'), token: 't', version: '1', browserExecutablePath: '/c' },
+        { createServiceApp: fake as any },
+      )).rejects.toThrow('boom');
+      expect(stop).toHaveBeenCalled();
+      expect(fs.existsSync(path.join(dir, 'service.json'))).toBe(false);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ServiceApp.stop job recovery', () => {
+  it('leaves no job running or pending', async () => {
+    const { createServiceApp } = require('../fbservice/app/ServiceApp');
+    const { createSecretBox } = require('../fbservice/core/SecretBox');
+    const { nodeSqliteDriver } = require('../fbservice/db/sqliteDriver');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fbsvc-'));
+    const paths = require('../fbservice/core/paths').serviceDataPaths(dir);
+    const fakeBrowser: any = { closeAll: async () => {}, close: async () => {} };
+    const app = createServiceApp({
+      paths, box: createSecretBox(randomBytes(32)), version: '1', browserExecutablePath: '/c',
+      deps: { driver: nodeSqliteDriver, browser: fakeBrowser, loginService: { start: async () => ({ sessionId: 's' }), cancel: async () => {} } },
+    });
+    await app.start();
+    const side = nodeSqliteDriver.open(paths.db);
+    side.exec('PRAGMA foreign_keys = OFF');
+    for (const [id, st] of [['j1', 'running'], ['j2', 'pending']]) {
+      side.prepare(`INSERT INTO fb_auto_comment_jobs (id, config_id, account_id, status, scheduled_at) VALUES (?, 'c', 'a', ?, 1)`).run(id, st);
+    }
+    await app.stop();
+    const rows = side.prepare('SELECT status FROM fb_auto_comment_jobs ORDER BY id').all() as any[];
+    side.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+    expect(rows.map((r) => r.status)).toEqual(['failed', 'failed']);
+  });
+});

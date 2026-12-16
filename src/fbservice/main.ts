@@ -37,15 +37,27 @@ function healthAnswers(port: number, token: string, timeoutMs = 2000): Promise<b
 }
 
 /** Appends everything the process prints (including Logger output) to the service log. */
-function teeToLog(file: string): void {
+function teeToLog(file: string): { close(): Promise<void> } {
   const stream = fs.createWriteStream(file, { flags: 'a' });
+  stream.on('error', () => { /* logging must never break the service */ });
+  const originals: Array<[NodeJS.WriteStream, any]> = [];
   for (const s of [process.stdout, process.stderr]) {
-    const orig = s.write.bind(s) as (...a: any[]) => boolean;
+    const orig = s.write;
+    originals.push([s, orig]);
     (s as any).write = (chunk: any, ...rest: any[]) => {
-      try { stream.write(chunk); } catch { /* logging must never break the service */ }
-      return orig(chunk, ...rest);
+      try { stream.write(chunk); } catch { /* ignore */ }
+      return (orig as any).call(s, chunk, ...rest);
     };
   }
+  return {
+    close() {
+      for (const [s, orig] of originals) (s as any).write = orig;
+      return new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1000);
+        stream.end(() => { clearTimeout(t); resolve(); });
+      });
+    },
+  };
 }
 
 function readFirstLine(): Promise<string> {
@@ -68,15 +80,21 @@ function readFirstLine(): Promise<string> {
   });
 }
 
-/** Runs the service until stopped; resolves to an exit code only for the "already running" case. */
-export async function runService(bootstrap: Bootstrap): Promise<number | void> {
+export interface RunServiceOverrides {
+  /** Test seam: replaces createServiceApp. */
+  createServiceApp?: typeof import('./app/ServiceApp').createServiceApp;
+}
+
+/** Runs the service until stopped; resolves to an exit code only for the "already running" case. Rejects (after cleanup) if startup fails. */
+export async function runService(bootstrap: Bootstrap, overrides: RunServiceOverrides = {}): Promise<number | void> {
   const paths: ServiceDataPaths = serviceDataPaths(bootstrap.dataDir);
   fs.mkdirSync(paths.root, { recursive: true });
-  teeToLog(paths.log);
+  const log = teeToLog(paths.log);
 
   const existing = readLock(paths.lock);
   if (existing && existing.pid !== process.pid && pidAlive(existing.pid) && await healthAnswers(existing.port, bootstrap.token)) {
     console.error(`[FbService] already running (pid ${existing.pid})`);
+    await log.close();
     return EXIT_ALREADY_RUNNING;
   }
 
@@ -84,38 +102,58 @@ export async function runService(bootstrap: Bootstrap): Promise<number | void> {
   const { createApiServer } = await import('./http/ApiServer');
 
   let stopping = false;
+  let app: ReturnType<typeof createServiceApp> | null = null;
   let api: ReturnType<typeof createApiServer> | null = null;
+  const sigTerm = () => { void shutdown('SIGTERM'); };
+  const sigInt = () => { void shutdown('SIGINT'); };
+  const onUncaught = (e: unknown) => console.error('[FbService] uncaughtException', e);
+  const onRejection = (e: unknown) => console.error('[FbService] unhandledRejection', e);
   const shutdown = async (reason: string) => {
     if (stopping) return;
     stopping = true;
     console.log(`[FbService] stopping (${reason})`);
     try { await api?.close(); } catch { /* ignore */ }
-    try { await app.stop(); } catch (e) { console.error('[FbService] stop error', e); }
+    try { await app?.stop(); } catch (e) { console.error('[FbService] stop error', e); }
+    // Last thing before exit, so a startup still in flight cannot recreate it (it checks `stopping`)
     try { fs.rmSync(paths.lock, { force: true }); } catch { /* ignore */ }
+    await log.close();
     process.exit(0);
   };
 
-  const app = createServiceApp({
-    paths,
-    box: createSecretBox(Buffer.from(bootstrap.key, 'base64')),
-    version: bootstrap.version,
-    browserExecutablePath: bootstrap.browserExecutablePath,
-    onStopRequested: () => { void shutdown('service.stop'); },
-  });
-  api = createApiServer(app, { token: bootstrap.token });
+  process.on('SIGTERM', sigTerm);
+  process.on('SIGINT', sigInt);
+  process.on('uncaughtException', onUncaught);
+  process.on('unhandledRejection', onRejection);
 
-  process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
-  process.on('SIGINT', () => { void shutdown('SIGINT'); });
-  process.on('uncaughtException', (e) => console.error('[FbService] uncaughtException', e));
-  process.on('unhandledRejection', (e) => console.error('[FbService] unhandledRejection', e));
-
-  await app.start();
-  const port = await api.listen();
-  const info: LockInfo = { pid: process.pid, port, version: bootstrap.version, startedAt: Date.now() };
-  const tmp = path.join(paths.root, `service.json.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify(info), { mode: 0o600 });
-  fs.renameSync(tmp, paths.lock);
-  console.log(`[FbService] listening on 127.0.0.1:${port} (pid ${process.pid})`);
+  try {
+    app = (overrides.createServiceApp ?? createServiceApp)({
+      paths,
+      box: createSecretBox(Buffer.from(bootstrap.key, 'base64')),
+      version: bootstrap.version,
+      browserExecutablePath: bootstrap.browserExecutablePath,
+      onStopRequested: () => { void shutdown('service.stop'); },
+    });
+    api = createApiServer(app, { token: bootstrap.token });
+    await app.start();
+    const port = await api.listen();
+    if (stopping) return; // a signal arrived during startup; shutdown owns the exit and the lock
+    const info: LockInfo = { pid: process.pid, port, version: bootstrap.version, startedAt: Date.now() };
+    const tmp = path.join(paths.root, `service.json.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(info), { mode: 0o600 });
+    fs.renameSync(tmp, paths.lock);
+    console.log(`[FbService] listening on 127.0.0.1:${port} (pid ${process.pid})`);
+  } catch (err) {
+    stopping = true;
+    console.error(`[FbService] startup failed: ${(err as any)?.message || err}`);
+    try { await api?.close(); } catch { /* ignore */ }
+    try { await app?.stop(); } catch { /* ignore */ }
+    process.off('SIGTERM', sigTerm);
+    process.off('SIGINT', sigInt);
+    process.off('uncaughtException', onUncaught);
+    process.off('unhandledRejection', onRejection);
+    await log.close();
+    throw err;
+  }
 }
 
 if (require.main === module) {
