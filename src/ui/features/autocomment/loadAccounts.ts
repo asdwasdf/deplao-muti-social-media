@@ -1,25 +1,22 @@
 /**
- * Accounts for the Auto Comment page (pure, no React).
+ * Accounts for the Auto Comment screen (pure, no React).
  *
- * The page needs the Facebook rows (fb_accounts: id, facebook_id, name) for its own pickers, while the app-wide account
- * store needs the unified list of every channel (zalo_id, full_name, channel). Putting fb_accounts rows into the store
- * dropped every other account and turned the Facebook one into a nameless "Zalo" card each time the page was opened.
+ * Auto comment runs in the FB Service with its own seeding accounts, so the pickers list `fbService.accounts.list`
+ * (SeedingAccountDto), never Deplao's messaging accounts (fb_accounts). Nothing here touches the app-wide account store.
  */
-export interface AutoCommentAccountsApi {
-  fb: { getAccounts: () => Promise<{ success: boolean; accounts?: any[] }> };
-  login?: { getAccounts: () => Promise<{ accounts?: any[] } | undefined> };
+import type { SeedingAccountDto } from '@/lib/ipc';
+
+export interface SeedingAccountsApi {
+  fbService: { accounts: { list: () => Promise<{ success: boolean; data?: SeedingAccountDto[]; error?: string }> } };
 }
 
-export async function loadAutoCommentAccounts(api: AutoCommentAccountsApi): Promise<{
-  fbAccounts: any[] | null;
-  allAccounts: any[] | null;
-}> {
-  const [fb, all] = await Promise.all([
-    api.fb.getAccounts().catch(() => null),
-    api.login?.getAccounts().catch(() => undefined),
-  ]);
-  return {
-    fbAccounts: fb?.success && fb.accounts ? fb.accounts : null,
-    allAccounts: all?.accounts ?? null,
-  };
+/** `accounts` is null when the list could not be read (service not running, IPC error); `error` says why. */
+export async function loadSeedingAccounts(api: SeedingAccountsApi): Promise<{ accounts: SeedingAccountDto[] | null; error?: string }> {
+  try {
+    const r = await api.fbService.accounts.list();
+    if (r?.success && Array.isArray(r.data)) return { accounts: r.data };
+    return { accounts: null, error: r?.error || 'Không tải được danh sách nick seeding' };
+  } catch (err: any) {
+    return { accounts: null, error: err?.message || String(err) };
+  }
 }

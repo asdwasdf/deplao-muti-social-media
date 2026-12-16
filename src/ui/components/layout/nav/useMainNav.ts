@@ -86,7 +86,7 @@ export function useMainNav(): MainNavEntry[] {
   if (featureVisibility.dashboard) entries.push({ kind: 'item', id: 'dashboard', icon: 'dashboard', label: tr('Dashboard'), active: view === 'dashboard', onSelect: go('dashboard') });
   if (featureVisibility.chat && hasPerm('chat')) entries.push({ kind: 'item', id: 'chat', icon: 'chat', label: tr('Chat'), active: view === 'chat', onSelect: go('chat') });
   if (featureVisibility.crm && hasPerm('crm')) entries.push({ kind: 'item', id: 'crm', icon: 'crm', label: 'CRM', active: view === 'crm', onSelect: go('crm'), dot: hasNewCRMRequests || hasScanNewDot });
-  if (featureVisibility.autocomment) entries.push({ kind: 'item', id: 'autocomment', icon: 'autocomment', label: 'Auto Comment', active: view === 'autocomment', onSelect: go('autocomment') });
+  if (featureVisibility.fbservice) entries.push({ kind: 'item', id: 'fbservice', icon: 'facebook', label: 'FB Service', active: view === 'fbservice', onSelect: go('fbservice') });
   if (featureVisibility.analytics && hasPerm('analytics')) entries.push({ kind: 'item', id: 'analytics', icon: 'analytics', label: tr('Báo cáo'), active: view === 'analytics', onSelect: go('analytics') });
 
   // Tools: Workflow, Integrations, Task management (ERP) and Apps are grouped under one entry.

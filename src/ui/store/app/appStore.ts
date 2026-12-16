@@ -20,7 +20,9 @@ import {
   applyRootFontPx, rootFontPxFor, snapFontScale, FONT_SCALE_MIN, FONT_SCALE_MAX, FONT_SCALE_STEP,
 } from '@/lib/app/uiScale';
 
-type AppView = 'chat' | 'friends' | 'settings' | 'dashboard' | 'crm' | 'workflow' | 'integration' | 'analytics' | 'erp' | 'plugin' | 'autocomment';
+type AppView = 'chat' | 'friends' | 'settings' | 'dashboard' | 'crm' | 'workflow' | 'integration' | 'analytics' | 'erp' | 'plugin' | 'fbservice';
+/** View ids that were renamed; setView maps them to the current id. */
+type LegacyAppView = 'autocomment';
 /** The theme in use (what the CSS sees as html[data-theme]). */
 export type AppTheme = 'dark' | 'light';
 /** The theme chosen in Cài đặt → Giao diện: 'system' follows Windows / macOS (light or dark, live). */
@@ -188,7 +190,7 @@ interface AppStore {
   fontFamily: string;
   setFontFamily: (name: string) => void;
 
-  setView: (view: AppView) => void;
+  setView: (view: AppView | LegacyAppView) => void;
   setLoading: (loading: boolean) => void;
   showNotification: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   hideNotification: () => void;
@@ -675,7 +677,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return { quickChatThread: thread };
   }),
 
-  setView: (view) => set({ view }),
+  // 'autocomment' became the Auto comment tab of FB Service.
+  setView: (view) => set({ view: view === 'autocomment' ? 'fbservice' : view }),
   setLoading: (isLoading) => set({ isLoading }),
   showNotification: (message, type = 'info') => {
     set({ notification: { message, type } });

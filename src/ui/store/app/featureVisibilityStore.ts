@@ -10,7 +10,7 @@ export type FeatureVisibilityKey =
   | 'erp'
   | 'plugins'
   | 'settings'
-  | 'autocomment';
+  | 'fbservice';
 
 const STORAGE_KEY = 'deplao:sidebar-feature-visibility';
 
@@ -24,14 +24,17 @@ const DEFAULT_VISIBILITY: Record<FeatureVisibilityKey, boolean> = {
   erp: true,
   plugins: true,
   settings: true,
-  autocomment: true,
+  fbservice: true,
 };
 
 function loadVisibility(): Record<FeatureVisibilityKey, boolean> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_VISIBILITY };
-    const parsed = JSON.parse(raw) as Partial<Record<FeatureVisibilityKey, boolean>>;
+    const parsed = JSON.parse(raw) as Partial<Record<FeatureVisibilityKey | 'autocomment', boolean>>;
+    // 'autocomment' was renamed to 'fbservice' (Auto Comment now lives in FB Service): keep a stored choice.
+    if (parsed.fbservice === undefined && typeof parsed.autocomment === 'boolean') parsed.fbservice = parsed.autocomment;
+    delete parsed.autocomment;
     // Dashboard and Chat are core navigation and are intentionally not toggleable.
     return { ...DEFAULT_VISIBILITY, ...parsed, dashboard: true, chat: true };
   } catch {
