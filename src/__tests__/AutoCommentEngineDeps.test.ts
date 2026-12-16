@@ -168,6 +168,16 @@ test('an expired session fails only that account\'s job and reports its health',
   expect(doneB.comments_posted).toBe(1);
 });
 
+test('getConfigs lists disabled flows too, while the worker only sees enabled ones', () => {
+  const { service } = setup();
+  current = service;
+  const on = service.saveConfig(flow());
+  const off = service.saveConfig(flow({ enabled: false }));
+  service.stop();
+  expect(service.getConfigs().map((c) => c.id).sort()).toEqual([on, off].sort());
+  expect((service as any).getAllEnabledConfigs().map((c: any) => c.id)).toEqual([on]);
+});
+
 test('saveConfig round-trips and a successful run emits pending → running → success', async () => {
   const { service, events, sessions, browser } = setup();
   current = service;

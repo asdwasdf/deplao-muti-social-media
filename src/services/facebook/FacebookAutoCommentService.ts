@@ -1140,9 +1140,15 @@ export class FacebookAutoCommentService {
     return this.getAllEnabledConfigs();
   }
 
-  /** Same list as getAllConfigs (the name the service API exposes). */
+  /** Every flow, enabled or not (the service API). The worker keeps using the enabled-only list. */
   getConfigs(): AutoCommentConfig[] {
-    return this.getAllConfigs();
+    try {
+      const rows = this.db.query<any>(`SELECT * FROM fb_auto_comment_configs ORDER BY created_at, id`) || [];
+      return rows.map((row) => this.rowToConfig(row));
+    } catch (err: any) {
+      Logger.error(`[FacebookAutoCommentService] Error getting configs: ${err.message}`);
+      return [];
+    }
   }
 
   /** Lấy 1 config */
