@@ -23,6 +23,13 @@ function setup(callImpl?: (m: string, p: any) => any, ensureFails: boolean | 'un
   ];
   registerFbServiceIpc({
     ipcMain, manager, send: (c, p) => sent.push([c, p]),
+    facebookRows: {
+      list: () => [{ facebookId: '100', name: 'A', avatarUrl: '', hasSession: true, cookie: 'c_user=100; xs=topsecret' } as any],
+      getLogin: (facebookId) => {
+        if (facebookId !== '100') throw new Error('Không tìm thấy tài khoản Facebook trong Deplao');
+        return { facebookId, name: 'A', avatarUrl: '', cookie: 'c_user=100; xs=topsecret', proxy: rows[1], device: null };
+      },
+    },
     proxyRows: { list: () => rows, getById: (id) => rows.find(r => r.id === id) ?? null },
   });
   registerAutoCommentServiceIpc(ipcMain, { manager, pickImage: async () => '/tmp/x.png' });
@@ -85,4 +92,16 @@ test('a hung service answers in Vietnamese, never with the raw timeout text', as
   expect(await slow.handlers.get('fbService:accounts:list')!({})).toEqual({ success: false, error: 'FB Service không phản hồi' });
   const hung = setup(undefined, 'unresponsive');
   expect(await hung.handlers.get('fb:autoComment:getConfigs')!({})).toEqual({ success: false, configs: [], error: 'FB Service không phản hồi' });
+});
+
+test('copying a Deplao Facebook account sends its session and proxy to the service, never to the renderer', async () => {
+  const { handlers, calls } = setup(() => ({ id: 's1', state: 'verified' }));
+  expect(await handlers.get('fbService:accounts:listDeplao')!({})).toEqual({ success: true, data: [{ facebookId: '100', name: 'A', avatarUrl: '', hasSession: true }] });
+  const r = await handlers.get('fbService:accounts:importFromDeplao')!({}, { facebookId: '100' });
+  expect(r).toEqual({ success: true, data: { id: 's1', state: 'verified' } });
+  expect(calls).toEqual([['accounts.importLogin', {
+    facebookId: '100', name: 'A', avatarUrl: '', cookie: 'c_user=100; xs=topsecret', device: null,
+    proxy: { name: 'b', type: 'socks5', host: 'h2', port: 2, username: 'v', password: 'secret' },
+  }]]);
+  expect(await handlers.get('fbService:accounts:importFromDeplao')!({}, { facebookId: '9' })).toEqual({ success: false, error: 'Không tìm thấy tài khoản Facebook trong Deplao' });
 });

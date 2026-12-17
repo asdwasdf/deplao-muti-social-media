@@ -58,6 +58,8 @@ interface FbServiceState {
   setAccountProxy: (id: string, proxyId: number | null) => Promise<boolean>;
   checkAccount: (id: string) => Promise<boolean>;
   removeAccount: (id: string) => Promise<boolean>;
+  /** Copies a Deplao messaging account's session into the seeding pool (again = refresh it). */
+  importAccountFromDeplao: (facebookId: string) => Promise<boolean>;
   openBrowser: (id: string) => Promise<boolean>;
   closeBrowser: (id: string) => Promise<boolean>;
   setLimits: (accountId: string, limits: AutoCommentLimitsDto) => Promise<boolean>;
@@ -234,6 +236,16 @@ export const useFbServiceStore = create<FbServiceState>((set, get) => ({
     if (r.ok) set((s) => { const { [id]: _, ...rest } = s.openBrowsers; return { openBrowsers: rest }; });
     await Promise.all([get().refreshAccounts(), get().refreshFlows()]);
     return r.ok;
+  },
+
+  importAccountFromDeplao: async (facebookId) => {
+    if (blocked()) return false;
+    const r = await call(ipc.fbService?.accounts.importFromDeplao({ facebookId }), 'Không lấy được nick từ Deplao');
+    await Promise.all([get().refreshAccounts(), get().refreshProxies()]);
+    if (!r.ok) return false;
+    if (r.data.state === 'verified') notify('Đã thêm nick seeding từ Deplao', 'success');
+    else notify(`Đã thêm nick nhưng phiên đăng nhập có vấn đề: ${r.data.reason || 'hãy đăng nhập lại trong Deplao'}`, 'warning');
+    return true;
   },
 
   openBrowser: async (id) => {

@@ -8,7 +8,7 @@ import type { SqliteDriver } from '../db/sqliteDriver';
 import { AccountRepo } from '../accounts/AccountRepo';
 import { ProxyRepo } from '../accounts/ProxyRepo';
 import { createSessionProvider } from '../accounts/SessionProvider';
-import { configureAccountDevice } from '../../services/facebook/accountDevice';
+import { configureAccountDevice, facebookIdFromCookie } from '../../services/facebook/accountDevice';
 import { createAccountBrowserService, type AccountBrowserService } from '../../services/facebook/AccountBrowserService';
 import { BrowserLoginService, type BrowserLoginEvent } from '../../services/facebook/BrowserLoginService';
 import { toRendererLoginEvent } from '../../services/facebook/browserLoginSave';
@@ -17,6 +17,8 @@ import { importLegacyAutoComment } from './legacyImport';
 import { importTemplateImage, resolveTemplateImage } from '../../services/facebook/autoCommentFiles';
 import { fetchBasicProfileFromHome, fetchFBHomepage } from '../../services/facebook/FacebookSession';
 import { getChromiumMajor, knownChromiumMajor } from '../../services/facebook/browserProfile/chromiumVersion';
+import { adoptDevice, type BrowserDevice } from '../../services/facebook/browserProfile/device';
+import { accountProfileDir } from '../../services/facebook/browserProfile/profilePaths';
 import { cleanupLoginTempDirs } from '../../services/facebook/browserProfile/profileStore';
 import { createProxyAgent } from '../../utils/connection/ProxyHelper';
 import { describeProxyError, testProxyConnection } from '../../utils/connection/proxyTest';
@@ -167,6 +169,33 @@ export function createServiceApp(opts: ServiceAppOptions): ServiceApp {
       });
       resolveId(sessionId);
       return { attemptId: sessionId };
+    },
+    // "Lấy nick từ Deplao": a copy of a messaging account's saved session. The same proxy and device come along, so
+    // Facebook keeps seeing one machine. Importing again refreshes the session.
+    'accounts.importLogin': async (p: {
+      facebookId: string; name?: string; avatarUrl?: string; cookie: string; proxy?: any; device?: BrowserDevice | null;
+    }) => {
+      const facebookId = String(p?.facebookId || '');
+      const cookie = String(p?.cookie || '');
+      if (!/^\d+$/.test(facebookId) || facebookIdFromCookie(cookie) !== facebookId) throw new Error('Phiên đăng nhập của nick không hợp lệ, hãy đăng nhập lại trong Deplao');
+      let proxyId: number | null = null;
+      if (p.proxy) {
+        proxies.importMany([p.proxy]);
+        const same = proxies.list().find((x) => x.type === p.proxy.type && x.host === p.proxy.host
+          && Number(x.port) === Number(p.proxy.port) && (x.username ?? '') === (p.proxy.username ?? ''));
+        if (!same) throw new Error('Không nhập được proxy của nick');
+        proxyId = same.id;
+        proxiesChanged();
+      }
+      const known = accounts.getByFacebookId(facebookId);
+      if (known) await browser.close(known.id);
+      if (p.device) adoptDevice(accountProfileDir(paths.profiles, facebookId), p.device);
+      // The browser profile must take the new session, not keep an old one.
+      browser.invalidateSession(facebookId);
+      const acc = accounts.saveLogin({ facebookId, name: p.name || facebookId, avatarUrl: p.avatarUrl || '', cookie, proxyId });
+      const checked = await sessions.check(acc.id);
+      accountsChanged();
+      return { id: acc.id, ...checked };
     },
     'accounts.cancelLogin': async ({ attemptId }: { attemptId: string }) => {
       await loginService.cancel(attemptId);

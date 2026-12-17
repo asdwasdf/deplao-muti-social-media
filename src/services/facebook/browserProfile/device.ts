@@ -98,6 +98,12 @@ export function readOrCreateDevice(
   return device;
 }
 
+/** Gives a profile that has no device yet the one the account already uses elsewhere on this machine. */
+export function adoptDevice(profileDir: string, device: BrowserDevice, platform: DevicePlatform = hostPlatform()): void {
+  if (readDevice(profileDir) || device?.platform !== platform || !device.viewport?.width || !device.viewport?.height) return;
+  writeDevice(profileDir, device);
+}
+
 /** Saves the sec-ch-ua the account's visible browser really sent, for the messaging client and headless runs. */
 export function recordClientHints(profileDir: string, secChUa: string): void {
   const existing = readDevice(profileDir);

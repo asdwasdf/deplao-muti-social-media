@@ -1,12 +1,12 @@
 /** "Nick seeding" tab: FB Service seeding accounts with health, proxy, per-nick comment limit and browser controls. */
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge, Button, Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
   EmptyState, FormField, Input, SegmentedControl, Select, Tooltip,
 } from '@/components/ui';
 import { Popover } from '@/components/ui/popover';
-import { PlusIcon, SearchIcon, TrashIcon, UsersIcon } from '@/components/common/icons';
-import type { SeedingAccountDto, ServiceProxyDto } from '@/lib/ipc';
+import { DownloadIcon, PlusIcon, SearchIcon, TrashIcon, UsersIcon } from '@/components/common/icons';
+import ipc, { type DeplaoFacebookAccountDto, type SeedingAccountDto, type ServiceProxyDto } from '@/lib/ipc';
 import { foldSearchText } from '@/components/ui/select';
 import type { AutoCommentQuotaView } from '../autocomment/limitView';
 import { useFbServiceStore, useServiceRunning } from './fbServiceStore';
@@ -168,6 +168,77 @@ function AddNickDialog({ open, onOpenChange, proxies }: { open: boolean; onOpenC
   );
 }
 
+/** Pick one of Deplao's Facebook messaging accounts and copy its session into the seeding pool. */
+function ImportNickDialog({ onClose }: { onClose: () => void }) {
+  const accounts = useFbServiceStore((s) => s.accounts);
+  const importAccount = useFbServiceStore((s) => s.importAccountFromDeplao);
+  const running = useServiceRunning();
+  const [list, setList] = useState<DeplaoFacebookAccountDto[] | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve(ipc.fbService?.accounts.listDeplao())
+      .then((r) => {
+        if (!alive) return;
+        if (r?.success) setList(r.data || []);
+        else setLoadError(r?.error || 'Không tải được tài khoản của Deplao');
+      })
+      .catch((err: any) => { if (alive) setLoadError(err?.message || String(err)); });
+    return () => { alive = false; };
+  }, []);
+
+  const pick = async (facebookId: string) => {
+    setBusy(facebookId);
+    try { if (await importAccount(facebookId)) onClose(); } finally { setBusy(null); }
+  };
+
+  return (
+    <Dialog open onOpenChange={(v) => { if (!v && !busy) onClose(); }} size="sm">
+      <DialogHeader>
+        <div>
+          <DialogTitle>Lấy nick từ Deplao</DialogTitle>
+          <DialogDescription>Dùng lại phiên đăng nhập và proxy có sẵn, không phải đăng nhập lại.</DialogDescription>
+        </div>
+        <DialogClose />
+      </DialogHeader>
+      <DialogBody>
+        <div className="space-y-2">
+          <p className="rounded-lg bg-warning/10 px-3 py-2 text-13 text-warning">
+            Nếu nick bị Facebook khóa vì comment nhiều, tài khoản nhắn tin này trong Deplao cũng mất theo.
+          </p>
+          {loadError && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{loadError}</p>}
+          {!loadError && list === null && <p className="py-6 text-center text-sm text-muted-foreground">Đang tải…</p>}
+          {list?.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Deplao chưa có tài khoản Facebook nào.</p>}
+          {list?.map((a) => {
+            const has = accounts.some((s) => s.facebookId === a.facebookId);
+            return (
+              <div key={a.facebookId} className="flex items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5">
+                <NickAvatar account={a} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium">{a.name || a.facebookId}</p>
+                  <p className="text-xs text-subtle-foreground tabular-nums">{a.hasSession ? a.facebookId : 'Cần đăng nhập lại trong Deplao'}</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={busy === a.facebookId}
+                  disabled={!running || !a.hasSession || busy !== null}
+                  title={!running ? STOPPED_HINT : undefined}
+                  onClick={() => void pick(a.facebookId)}
+                >
+                  {has ? 'Đồng bộ lại' : 'Thêm'}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </DialogBody>
+    </Dialog>
+  );
+}
+
 export default function SeedingAccountsPanel() {
   const accounts = useFbServiceStore((s) => s.accounts);
   const proxies = useFbServiceStore((s) => s.proxies);
@@ -181,6 +252,7 @@ export default function SeedingAccountsPanel() {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [addOpen, setAddOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [busy, setBusy] = useState<Record<string, string>>({});
   const [confirmRemove, setConfirmRemove] = useState<SeedingAccountDto | null>(null);
   const now = Date.now();
@@ -231,15 +303,27 @@ export default function SeedingAccountsPanel() {
             ]}
           />
         </div>
-        <Button
-          size="sm"
-          leftIcon={<PlusIcon className="size-4" />}
-          disabled={!running || login !== null}
-          title={stoppedTitle}
-          onClick={() => setAddOpen(true)}
-        >
-          Thêm nick
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            leftIcon={<DownloadIcon className="size-4" />}
+            disabled={!running || login !== null}
+            title={stoppedTitle}
+            onClick={() => setImportOpen(true)}
+          >
+            Lấy nick từ Deplao
+          </Button>
+          <Button
+            size="sm"
+            leftIcon={<PlusIcon className="size-4" />}
+            disabled={!running || login !== null}
+            title={stoppedTitle}
+            onClick={() => setAddOpen(true)}
+          >
+            Thêm nick
+          </Button>
+        </div>
       </div>
 
       {login && (
@@ -254,7 +338,7 @@ export default function SeedingAccountsPanel() {
           <EmptyState
             icon={<UsersIcon className="size-6" />}
             title="Chưa có nick seeding"
-            description="Thêm nick để FB Service dùng cho auto comment. Nick seeding tách riêng với tài khoản nhắn tin của Deplao."
+            description="Đăng nhập nick mới, hoặc lấy một tài khoản Facebook đã có trong Deplao."
             action={<Button size="sm" disabled={!running || login !== null} onClick={() => setAddOpen(true)}>Thêm nick</Button>}
           />
         ) : (
@@ -344,6 +428,7 @@ export default function SeedingAccountsPanel() {
         )}
       </div>
 
+      {importOpen && <ImportNickDialog onClose={() => setImportOpen(false)} />}
       <AddNickDialog open={addOpen} onOpenChange={setAddOpen} proxies={proxies} />
 
       <Dialog open={confirmRemove !== null} onOpenChange={(v) => { if (!v) setConfirmRemove(null); }} size="sm">

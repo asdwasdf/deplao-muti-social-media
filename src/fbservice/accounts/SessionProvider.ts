@@ -45,6 +45,8 @@ export function createSessionProvider(deps: {
     if (!cookie) throw new SessionError('Nick chưa có cookie', 'cookie_missing');
     const proxy = acc.proxyId != null ? deps.proxies.get(acc.proxyId) : null;
     const httpsAgent = proxy ? makeAgent(proxy) : undefined;
+    // Never fall back to this machine's own IP for an account that is meant to use a proxy.
+    if (acc.proxyId != null && !httpsAgent) throw new SessionError('Không dùng được proxy của nick, kiểm tra lại proxy', 'expired');
     try {
       const dataFB = await initSession(cookie, httpsAgent);
       return { accountId, facebookId: acc.facebookId, cookie, dataFB, httpsAgent, proxyId: acc.proxyId };

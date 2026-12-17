@@ -901,6 +901,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       remove: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:remove', params),
       openBrowser: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:openBrowser', params),
       closeBrowser: (params: { id: string }) => ipcRenderer.invoke('fbService:accounts:closeBrowser', params),
+      listDeplao: () => ipcRenderer.invoke('fbService:accounts:listDeplao'),
+      importFromDeplao: (params: { facebookId: string }) => ipcRenderer.invoke('fbService:accounts:importFromDeplao', params),
     },
     proxies: {
       list: () => ipcRenderer.invoke('fbService:proxies:list'),

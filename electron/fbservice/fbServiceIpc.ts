@@ -4,6 +4,8 @@ import { FbServiceManager, FB_SERVICE_NOT_RESPONDING_MESSAGE } from './FbService
 /** runNow waits for the job (service polls up to 30 min); fetchGroupPosts opens a browser and scrapes. */
 export const RUN_NOW_TIMEOUT_MS = 35 * 60_000;
 export const FETCH_GROUP_POSTS_TIMEOUT_MS = 5 * 60_000;
+/** Importing an account also checks its session through its proxy. */
+export const IMPORT_LOGIN_TIMEOUT_MS = 2 * 60_000;
 export const FB_SERVICE_DOWN_MESSAGE = 'FB Service chưa chạy';
 
 interface IpcMainLike { handle(channel: string, listener: (event: any, ...args: any[]) => any): void }
@@ -19,10 +21,17 @@ export interface DeplaoProxyRows {
   list(): any[];
   getById(id: number): any | null;
 }
+/** Deplao's Facebook messaging accounts of the active workspace. The cookie never goes to the renderer. */
+export interface DeplaoFacebookRows {
+  list(): Array<{ facebookId: string; name: string; avatarUrl: string; hasSession: boolean }>;
+  /** Everything the service needs to run the account; throws with a Vietnamese reason when it cannot be copied. */
+  getLogin(facebookId: string): { facebookId: string; name: string; avatarUrl: string; cookie: string; proxy: any | null; device: any | null };
+}
 export interface FbServiceIpcDeps {
   ipcMain: IpcMainLike;
   manager?: ManagerLike;
   proxyRows?: DeplaoProxyRows;
+  facebookRows?: DeplaoFacebookRows;
   /** Pushes to the renderer window (no-op when there is none). */
   send?: (channel: string, payload: any) => void;
 }
@@ -135,6 +144,35 @@ function defaultProxyRows(): DeplaoProxyRows {
   };
 }
 
+const proxyToService = (r: any) => ({
+  name: r.name ?? '', type: r.type, host: r.host, port: r.port, username: r.username ?? '', password: r.password ?? '',
+});
+
+function defaultFacebookRows(): DeplaoFacebookRows {
+  const db = () => require('../../src/services/database/DatabaseService').default.getInstance();
+  const { secureGet } = require('../../src/services/secure/SecureSettingsService');
+  const cookieOf = (acc: any): string => secureGet(`fb_cookie_${acc.id}`) || '';
+  const view = (acc: any) => ({ facebookId: String(acc.facebook_id), name: acc.name || '', avatarUrl: acc.avatar_url || '' });
+  return {
+    list: () => db().getFBAccounts().filter((a: any) => a.facebook_id).map((a: any) => ({ ...view(a), hasSession: !!cookieOf(a) })),
+    getLogin: (facebookId) => {
+      const acc = db().getFBAccountByFacebookId(facebookId);
+      if (!acc) throw new Error('Không tìm thấy tài khoản Facebook trong Deplao');
+      const cookie = cookieOf(acc);
+      if (!cookie) throw new Error('Tài khoản chưa có phiên đăng nhập, hãy đăng nhập lại trong Deplao');
+      const proxyId = db().queryOne('SELECT proxy_id FROM accounts WHERE zalo_id = ?', [facebookId])?.proxy_id ?? null;
+      const proxy = proxyId != null ? db().getProxyById(proxyId) : null;
+      // Never fall back to a direct connection for an account that is meant to use a proxy.
+      if (proxyId != null && !proxy) throw new Error('Không tìm thấy proxy của tài khoản');
+      const { accountProfileDir, profilesRoot } = require('../../src/services/facebook/browserProfile/profilePaths');
+      const { readDevice } = require('../../src/services/facebook/browserProfile/device');
+      const wm = require('../../src/utils/app/WorkspaceManager').default.getInstance();
+      const device = readDevice(accountProfileDir(profilesRoot(wm.resolveMediaPath(wm.getRuntimeWorkspace())), facebookId));
+      return { ...view(acc), cookie, proxy, device };
+    },
+  };
+}
+
 export function registerFbServiceIpc(deps: FbServiceIpcDeps): void {
   const { ipcMain } = deps;
   const manager: ManagerLike = deps.manager ?? FbServiceManager.getInstance();
@@ -158,6 +196,26 @@ export function registerFbServiceIpc(deps: FbServiceIpcDeps): void {
   ipcMain.handle('fbService:accounts:openBrowser', (_e, p: any) => viaService(manager, 'accounts.openBrowser', p, data));
   ipcMain.handle('fbService:accounts:closeBrowser', (_e, p: any) => viaService(manager, 'accounts.closeBrowser', p, data));
 
+  const facebookRows = () => deps.facebookRows ?? defaultFacebookRows();
+  ipcMain.handle('fbService:accounts:listDeplao', async () => {
+    try {
+      const list = facebookRows().list().map(({ facebookId, name, avatarUrl, hasSession }) => ({ facebookId, name, avatarUrl, hasSession }));
+      return { success: true, data: list };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('fbService:accounts:importFromDeplao', async (_e, p: { facebookId: string }) => {
+    let login: any;
+    try {
+      const row = facebookRows().getLogin(String(p?.facebookId || ''));
+      login = { ...row, proxy: row.proxy ? proxyToService(row.proxy) : null };
+    } catch (err: any) {
+      return { success: false, error: err?.message || String(err) };
+    }
+    return viaService(manager, 'accounts.importLogin', login, data, {}, IMPORT_LOGIN_TIMEOUT_MS);
+  });
+
   ipcMain.handle('fbService:proxies:list', () => viaService(manager, 'proxies.list', undefined, data));
   ipcMain.handle('fbService:proxies:create', (_e, p: any) => viaService(manager, 'proxies.create', p, data));
   ipcMain.handle('fbService:proxies:update', (_e, p: any) => viaService(manager, 'proxies.update', p, data));
@@ -176,9 +234,7 @@ export function registerFbServiceIpc(deps: FbServiceIpcDeps): void {
   ipcMain.handle('fbService:proxies:importFromDeplao', async (_e, p: { ids: number[] }) => {
     let list: any[];
     try {
-      list = (p?.ids ?? []).map((id) => rows().getById(id)).filter(Boolean).map((r: any) => ({
-        name: r.name ?? '', type: r.type, host: r.host, port: r.port, username: r.username ?? '', password: r.password ?? '',
-      }));
+      list = (p?.ids ?? []).map((id) => rows().getById(id)).filter(Boolean).map(proxyToService);
     } catch (err: any) {
       return { success: false, error: err?.message || String(err) };
     }

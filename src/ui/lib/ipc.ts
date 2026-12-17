@@ -65,6 +65,13 @@ export interface SeedingAccountDto {
   checkedAt?: number;
   createdAt: number;
 }
+/** A Facebook messaging account of Deplao that can be copied as a seeding account. */
+export interface DeplaoFacebookAccountDto {
+  facebookId: string;
+  name: string;
+  avatarUrl: string;
+  hasSession: boolean;
+}
 export interface ServiceProxyDto {
   id: number;
   name: string;
@@ -1280,6 +1287,8 @@ declare global {
           remove: (params: { id: string }) => FbServiceResult<{ ok: boolean }>;
           openBrowser: (params: { id: string }) => FbServiceResult<any>;
           closeBrowser: (params: { id: string }) => FbServiceResult<{ ok: boolean }>;
+          listDeplao: () => FbServiceResult<DeplaoFacebookAccountDto[]>;
+          importFromDeplao: (params: { facebookId: string }) => FbServiceResult<{ id: string; state: SeedingAccountDto['health']; reason?: string }>;
         };
         proxies: {
           list: () => FbServiceResult<ServiceProxyDto[]>;
