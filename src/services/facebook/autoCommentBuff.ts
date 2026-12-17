@@ -16,12 +16,19 @@ export function normalizeMaxAgeDays(value: unknown): number {
 /** A post that failed this often within the window is left alone (comments turned off, removed…). */
 export const BUFF_MAX_FAILURES = 3;
 
-/** Short neutral bumps. Never claims about having bought, used or verified anything. */
+/**
+ * Short questions a shopper would leave under a sales post. Only questions and requests: never claims about having
+ * bought, used or verified anything, which other buyers could rely on.
+ */
 export const BUFF_PHRASES = [
-  'Up', 'Hóng', 'Chấm', 'Up bài', 'Đẩy bài nè', 'Hóng ạ', 'Up up', 'Lên nào', 'Ghé ngang chấm cái',
-  'Đẩy bài giúp bạn', 'Up cho mọi người thấy', 'Hóng với', 'Chấm hóng', 'Up nhẹ', 'Lên top nào',
-  'Ngang qua đẩy bài', 'Chúc bạn một ngày vui', 'Ủng hộ bạn', 'Up phụ bạn', 'Hello cả nhà',
-  '👍', '❤️', '🔥', 'Up 🔥', 'Hóng 👀',
+  'Em xin giá ạ', 'Xin giá với ạ', 'Cho em xin giá nhé', 'Giá sao ạ', 'Bao nhiêu vậy ạ', 'Báo giá giúp em với',
+  'Inbox em giá nhé', 'Ib em với ạ', 'Check ib giúp em ạ', 'Cho em xin thông tin ạ', 'Em xin thông tin với',
+  'Tư vấn giúp em với ạ', 'Tư vấn em với', 'Cho em hỏi chút ạ', 'Còn hàng không ạ', 'Còn không ạ', 'Bên mình còn không ạ',
+  'Có ship không ạ', 'Phí ship sao ạ', 'Ship tỉnh được không ạ', 'Ship mấy ngày ạ', 'Mua combo thì giá sao ạ',
+  'Lấy nhiều có giảm không ạ', 'Có freeship không ạ', 'Có được kiểm hàng không ạ', 'Thanh toán khi nhận được không ạ',
+  'Đặt hàng sao ạ', 'Mua ở đâu vậy ạ', 'Cho em xin link với ạ', 'Xin link ạ', 'Date đến khi nào vậy ạ', 'Hạn dùng sao ạ',
+  'Có những loại nào vậy ạ', 'Giá này đến khi nào ạ', 'Có ưu đãi gì không ạ', 'Cho em xin zalo với ạ', 'Quan tâm ạ',
+  'Em quan tâm ạ', 'Hóng giá ạ', 'Chấm hóng giá',
 ];
 
 /** A person's link or id → numeric UID or vanity name; '' when it names nobody. */

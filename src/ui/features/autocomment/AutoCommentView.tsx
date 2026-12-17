@@ -582,7 +582,7 @@ export const AutoCommentView: React.FC = () => {
               {selectedConfig ? 'Chỉnh sửa Auto Comment' : 'Tạo Auto Comment mới'}
             </h1>
             <p className="text-muted-foreground mt-1">{formMode === 'person'
-              ? 'Chỉ cần nhập người cần buff và group. Nick seeding tự like và comment câu ngắn bất kỳ.'
+              ? 'Chỉ cần nhập người cần buff và group. Nick seeding tự like và hỏi mua: xin giá, còn hàng, phí ship…'
               : 'Chỉ cần nhập lời comment và group. Lịch chạy tự xếp theo giới hạn comment của nick seeding.'}</p>
           </div>
 
@@ -881,7 +881,7 @@ export const AutoCommentView: React.FC = () => {
                     ))}
                   </div>
                   <p className="text-sm text-muted-foreground">
-                    Với từng bài: chưa like thì like, rồi comment 1 câu ngắn mỗi bài.
+                    Với từng bài: chưa like thì like, rồi comment 1 câu hỏi mua mỗi bài.
                     Chế độ này không tính vào giới hạn comment của nick. Comment dày dễ bị Facebook khóa nick.
                   </p>
                 </div>
