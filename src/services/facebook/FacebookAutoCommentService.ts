@@ -14,6 +14,19 @@
 import type { AccountBrowserService } from './AccountBrowserService';
 import { countGroupPostLinks, renderGroupFeed } from './BrowserDebugService';
 import { withBrowserCommenter, type BrowserCommenter } from './autoCommentBrowser';
+import {
+  BUFF_WINDOW_MS,
+  buildGroupMemberUrl,
+  extractMemberPosts,
+  extractUserId,
+  groupLinkNames,
+  normalizeMaxAgeDays,
+  parseTargetUser,
+  pickBuffPhrase,
+  selectBuffPosts,
+  type BuffHistory,
+  type MemberPost,
+} from './autoCommentBuff';
 import { saveGroupPostsJson } from './autoCommentFiles';
 import type { SqlStore } from '../../fbservice/db/ServiceDatabase';
 import { SessionError, type SeedingSession, type SessionProvider } from '../../fbservice/accounts/SessionProvider';
@@ -53,6 +66,9 @@ const GRAPHQL_URL = 'https://www.facebook.com/webgraphql/mutation/';
 // ─── Doc IDs + Friendly names (captured từ browser DevTools) ────────────────
 const DOC_ID_GROUP_ROOT = '4901247942874490';
 const FRIENDLY_GROUP_ROOT = 'GroupsCometQuery';
+
+/** How often the worker looks for due flows. */
+const WORKER_TICK_MS = 60_000;
 
 /** What the engine needs from its host (the FB Service): storage, sessions, the account browsers and its folders. */
 export interface AutoCommentDeps {
@@ -222,22 +238,22 @@ export class FacebookAutoCommentService {
   }
 
   /**
-   * Schedule the next tick. Picks the smallest schedule_minutes across all
-   * enabled flows so each flow gets re-evaluated at its own pace inside
-   * enqueueDueJobs().
+   * Schedule the next tick. Ticks are frequent and cheap (a few local queries); each flow's own interval is checked in
+   * enqueueDueJobs(). Ticking once per interval would skip every other run: the last job always ended a little after
+   * the tick that started it. It also makes a new or just edited flow start within a minute.
    */
   private scheduleNextTick(): void {
     if (!this.workerEnabled) return;
-    const configs = this.getAllEnabledConfigs();
-    if (configs.length === 0) {
-      // Idle: ping every 60s so newly-saved configs pick up quickly.
-      this.nextRunAt = Date.now() + 60_000;
-      this.workerTimer = setTimeout(() => this.tick(), 60_000);
-      return;
-    }
-    const minMs = Math.max(60_000, Math.min(...configs.map(c => c.schedule_minutes * 60 * 1000)));
-    this.nextRunAt = Date.now() + minMs;
-    this.workerTimer = setTimeout(() => this.tick(), minMs);
+    const now = Date.now();
+    const due = this.getAllEnabledConfigs().map((c) => this.dueAt(c));
+    this.nextRunAt = Math.max(now + WORKER_TICK_MS, due.length > 0 ? Math.min(...due) : 0);
+    this.workerTimer = setTimeout(() => this.tick(), WORKER_TICK_MS);
+  }
+
+  /** When a flow's next scheduled run is due: its interval after the last job, or right away when it never ran. */
+  private dueAt(config: AutoCommentConfig): number {
+    const last = this.getLastJobForConfig(config.id);
+    return last ? (last.ended_at || last.started_at || last.scheduled_at) + config.schedule_minutes * 60 * 1000 : 0;
   }
 
   /** Only the current batch's usage is ever read; keep two days, pruned at most once a day. */
@@ -290,7 +306,10 @@ export class FacebookAutoCommentService {
       if (health === undefined || health === 'cookie_missing') continue;
       // Not enough batch quota for one post of this flow: wait for the next batch
       // (no job row, no feed fetch).
-      if (!fitsQuota(this.getQuota(config.account_id), commentsPerPost(config))) continue;
+      // "Buff 1 người" flows are not bound by the batch limit; they only respect a paused account (limit 0).
+      if (config.target_user
+        ? this.getLimits(config.account_id).batchLimit === 0
+        : !fitsQuota(this.getQuota(config.account_id), commentsPerPost(config))) continue;
 
       // Don't enqueue another if this account already has pending/running job for this config.
       if (this.activeJobByAccount.get(config.account_id)) {
@@ -301,10 +320,7 @@ export class FacebookAutoCommentService {
       }
       if (this.hasPendingJobForConfig(config.id)) continue;
 
-      const lastJob = this.getLastJobForConfig(config.id);
-      const interval = config.schedule_minutes * 60 * 1000;
-      const lastAt = lastJob ? (lastJob.ended_at || lastJob.started_at || lastJob.scheduled_at) : 0;
-      if (now - lastAt < interval) continue;
+      if (now < this.dueAt(config)) continue;
 
       // Soft cap: don't enqueue if we're at global cap and this account is not already running.
       if (this.activeJobByAccount.size >= this.GLOBAL_CONCURRENCY) continue;
@@ -409,6 +425,8 @@ export class FacebookAutoCommentService {
     } else if (!result.success) {
       finalStatus = 'failed';
       errorSummary = summarizeJobErrors(result.errors);
+    } else if (result.note) {
+      errorSummary = result.note;
     }
 
     this.updateJob(jobId, {
@@ -675,6 +693,8 @@ export class FacebookAutoCommentService {
       doc_id_create_comment: row.doc_id_create_comment || null,
       comment_count_per_post: row.comment_count_per_post == null ? undefined : Number(row.comment_count_per_post),
       comment_pick_mode: row.comment_pick_mode === 'random' ? 'random' : 'sequential',
+      target_user: row.target_user || '',
+      target_max_age_days: normalizeMaxAgeDays(row.target_max_age_days),
     };
   }
 
@@ -742,6 +762,8 @@ export class FacebookAutoCommentService {
       result.errors.push(err.message);
       return result;
     }
+
+    if (config.target_user) return this.runBuff(config, service, result, jobId);
 
     // Mỗi phần tử của config.comments = 1 mẫu trọn vẹn (có thể chứa \n).
     // Không split theo \n ở đây — chỉ filter mẫu rỗng (data cũ từ schema split-by-line).
@@ -951,6 +973,144 @@ export class FacebookAutoCommentService {
     }
 
     return result;
+  }
+
+  /** "Buff 1 người": like (when not liked yet) and comment once on each of the person's newest posts. */
+  private async runBuff(
+    config: AutoCommentConfig,
+    session: SeedingSession,
+    result: AutoCommentRunResult,
+    jobId?: string,
+  ): Promise<AutoCommentRunResult> {
+    const cancelled = () => !!jobId && !!this.cancelFlags.get(jobId);
+    const fail = (message: string) => {
+      result.success = false;
+      if (!result.errors.includes(message)) result.errors.push(message);
+      return result;
+    };
+
+    // No batch limit here (owner's decision), except that 0 means the account is paused.
+    if (this.getLimits(config.account_id).batchLimit === 0) return fail('Nick seeding đang tạm dừng (giới hạn mỗi đợt = 0)');
+
+    let userId: string;
+    try {
+      userId = await this.resolveTargetUser(config, session);
+    } catch (err: any) {
+      return fail(err.message);
+    }
+
+    const posts: MemberPost[] = [];
+    for (const groupId of config.group_ids) {
+      if (cancelled()) return fail('Đã huỷ giữa chừng');
+      try {
+        posts.push(...await this.getMemberPosts(session, groupId, userId));
+      } catch (err: any) {
+        Logger.warn(`[AutoComment.buff] group=${groupId} user=${userId}: ${err.message}`);
+        result.errors.push(`Group ${groupId}: ${err.message}`);
+      }
+    }
+
+    const now = this.now();
+    const history = this.buffHistory(config.id, now - BUFF_WINDOW_MS);
+    const targets = selectBuffPosts(posts, history, {
+      now, limit: config.max_posts_per_run, maxAgeDays: config.target_max_age_days,
+    });
+    if (targets.length === 0) {
+      if (result.errors.length > 0) { result.success = false; return result; }
+      result.note = `Chưa có bài để buff (không có bài nào trong ${normalizeMaxAgeDays(config.target_max_age_days)} ngày qua)`;
+      return result;
+    }
+
+    const groupNames = new Map<string, string>();
+    const usedThisRun: string[] = [];
+    try {
+      await withBrowserCommenter(this.deps.browser, config.account_id, async (commenter) => {
+        for (const [index, post] of targets.entries()) {
+          if (index > 0) await this.delay(3000);
+          if (cancelled()) { fail('Đã huỷ giữa chừng'); return; }
+
+          const text = pickBuffPhrase([...(history.get(post.postId)?.comments ?? []), ...usedThisRun]);
+          usedThisRun.push(text);
+          const done = await commenter.comment({ postUrl: buildGroupPostUrl(post.groupId, post.postId), text, like: true });
+          Logger.log(`[AutoComment.buff] post=${post.postId} like=${done.like ?? 'none'} ok=${done.success}${done.error ? ` error="${done.error}"` : ''}`);
+
+          if (!groupNames.has(post.groupId)) groupNames.set(post.groupId, await this.getGroupName(session, post.groupId));
+          const log: AutoCommentLog = {
+            id: uuid(),
+            config_id: config.id,
+            group_id: post.groupId,
+            group_name: groupNames.get(post.groupId) || '',
+            post_id: post.postId,
+            comments: done.success ? [text] : [],
+            status: done.success ? 'success' : 'failed',
+            error: done.success
+              ? (done.like === 'failed' ? 'Đã comment nhưng không like được bài' : undefined)
+              : (done.error || 'Comment failed').slice(0, 500),
+            executed_at: this.now(),
+          };
+          this.saveLog(log, jobId);
+          result.logs.push(log);
+          result.postsTargeted++;
+          if (done.success) {
+            // Not counted as batch usage: buff comments must not use up the limit of the account's other flows.
+            result.commentsPosted++;
+          } else {
+            fail(`Post ${post.postId}, ${log.error}`);
+          }
+        }
+      });
+    } catch (err: any) {
+      fail(`Không mở được browser của tài khoản: ${err.message}`);
+    }
+    // One unreadable group must stay visible even when the others worked.
+    if (result.success && result.errors.length > 0) result.note = summarizeJobErrors(result.errors);
+    return result;
+  }
+
+  /** The flow's target as a numeric UID; a vanity name is looked up once and the UID saved on the flow. */
+  private async resolveTargetUser(config: AutoCommentConfig, session: SeedingSession): Promise<string> {
+    const target = config.target_user || '';
+    if (/^\d+$/.test(target)) return target;
+    const url = `https://www.facebook.com/${encodeURIComponent(target)}`;
+    let userId = '';
+    const page = await renderGroupFeed(this.deps.browser, session.accountId, url, { maxScrolls: 0 });
+    if (page.success && page.html) userId = extractUserId(page.html, target);
+    if (!userId) throw new Error(`Không tìm được UID của "${target}". Hãy nhập UID hoặc link trang cá nhân dạng profile.php?id=…`);
+    this.db.run(`UPDATE fb_auto_comment_configs SET target_user = ? WHERE id = ? AND target_user = ?`, [userId, config.id, target]);
+    return userId;
+  }
+
+  /** The person's posts in one group, read from their member page through the account's own browser. */
+  private async getMemberPosts(session: SeedingSession, groupId: string, userId: string): Promise<MemberPost[]> {
+    const rendered = await renderGroupFeed(this.deps.browser, session.accountId, buildGroupMemberUrl(groupId, userId), {
+      maxScrolls: 4,
+      stableScrolls: 2,
+      allGraphql: true,
+    });
+    if (!rendered.success || !rendered.html) throw new Error(rendered.error || 'Không mở được trang của người cần buff trong group');
+    const posts = extractMemberPosts(rendered.html, groupId, userId);
+    const links = groupLinkNames(rendered.html, groupId)
+      .reduce((sum, name) => sum + countGroupPostLinks(rendered.html!, name), 0);
+    Logger.log(`[AutoComment.buff] group=${groupId} user=${userId} links=${links} posts=${posts.length}`);
+    if (/\/(login|checkpoint)(\/|\.php|\?|$)/.test(rendered.url || '')) throw new Error('Nick seeding cần đăng nhập lại');
+    if (posts.length === 0 && links > 0) throw new Error('Thấy bài nhưng không đọc được người đăng hoặc giờ đăng');
+    return posts;
+  }
+
+  /** What this flow did to each post since a moment: phrases posted and failed attempts. */
+  private buffHistory(configId: string, since: number): Map<string, BuffHistory> {
+    const history = new Map<string, BuffHistory>();
+    const rows = this.db.query<any>(
+      `SELECT post_id, comments, status FROM fb_auto_comment_logs WHERE config_id = ? AND executed_at > ?`,
+      [configId, since],
+    );
+    for (const row of rows) {
+      const entry = history.get(row.post_id) ?? { comments: [], failures: 0 };
+      entry.comments.push(...JSON.parse(row.comments || '[]'));
+      if (row.status === 'failed') entry.failures++;
+      history.set(row.post_id, entry);
+    }
+    return history;
   }
 
   /** Axios network options: requests leave through the account's proxy, never silently direct. */
@@ -1212,14 +1372,24 @@ export class FacebookAutoCommentService {
     if (attachments.some((item) => item && !isManagedAutoCommentImagePath(this.resolveImage(item.file_path), imageDir))) {
       throw new Error('Ảnh đính kèm không hợp lệ');
     }
+    const targetUser = parseTargetUser(config.target_user);
+    if (config.target_user && !targetUser) throw new Error('Link Facebook hoặc UID của người cần buff không hợp lệ');
     const previousPaths = config.id ? this.getConfigImagePaths(config.id) : [];
 
     this.db.run(
-      `INSERT OR REPLACE INTO fb_auto_comment_configs
+      // An upsert, not REPLACE: replacing the row would cascade-delete the flow's jobs and logs.
+      `INSERT INTO fb_auto_comment_configs
        (id, workspace_id, account_id, comments, group_ids,
         max_posts_per_run, schedule_minutes, enabled, created_at, updated_at, doc_id_create_comment,
-        comment_count_per_post, comment_pick_mode, comment_attachments)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        comment_count_per_post, comment_pick_mode, comment_attachments, target_user, target_max_age_days)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         workspace_id = excluded.workspace_id, account_id = excluded.account_id, comments = excluded.comments,
+         group_ids = excluded.group_ids, max_posts_per_run = excluded.max_posts_per_run,
+         schedule_minutes = excluded.schedule_minutes, enabled = excluded.enabled, updated_at = excluded.updated_at,
+         doc_id_create_comment = excluded.doc_id_create_comment, comment_count_per_post = excluded.comment_count_per_post,
+         comment_pick_mode = excluded.comment_pick_mode, comment_attachments = excluded.comment_attachments,
+         target_user = excluded.target_user, target_max_age_days = excluded.target_max_age_days`,
       [id, config.workspace_id || '', config.account_id || '',
        JSON.stringify(comments),
        JSON.stringify(normalizedGroups),
@@ -1231,7 +1401,9 @@ export class FacebookAutoCommentService {
        config.doc_id_create_comment || null,
        perPostForDb,
        pickModeForDb,
-       JSON.stringify(attachments)]
+       JSON.stringify(attachments),
+       targetUser,
+       normalizeMaxAgeDays(config.target_max_age_days)]
     );
     this.removeUnreferencedImages(previousPaths);
 

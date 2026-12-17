@@ -20,6 +20,10 @@ export interface AutoCommentConfig {
   comment_count_per_post?: number;
   comment_pick_mode?: 'random' | 'sequential';
   comment_attachments?: Array<{ file_path: string } | null>;
+  /** "Buff 1 người": the person's UID or profile name; empty for flows on anyone's new posts. */
+  target_user?: string;
+  /** With target_user: how old a post may be, in days. */
+  target_max_age_days?: number;
 }
 
 export function statusBadge(s: FbServiceStatusDto): ToneLabel {

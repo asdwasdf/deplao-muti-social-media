@@ -47,6 +47,9 @@ export function ensureSchema(db: SqliteConnection): void {
   // which Deplao workspace a flow was imported from.
   addColumnIfMissing(db, 'fb_auto_comment_configs', 'doc_id_create_comment', 'TEXT DEFAULT NULL');
   addColumnIfMissing(db, 'fb_auto_comment_configs', 'imported_from_workspace', 'TEXT');
+  // "Buff 1 người": the person (UID or vanity name) whose posts the flow comments on; empty = anyone's new posts.
+  addColumnIfMissing(db, 'fb_auto_comment_configs', 'target_user', "TEXT DEFAULT ''");
+  addColumnIfMissing(db, 'fb_auto_comment_configs', 'target_max_age_days', 'INTEGER DEFAULT 1');
   addColumnIfMissing(db, 'fb_auto_comment_logs', 'job_id', 'TEXT DEFAULT NULL');
   db.exec('CREATE INDEX IF NOT EXISTS idx_fb_auto_comment_logs_job ON fb_auto_comment_logs(job_id)');
 }

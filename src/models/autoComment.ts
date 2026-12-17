@@ -28,6 +28,10 @@ export interface AutoCommentConfig {
   comment_pick_mode?: 'random' | 'sequential';
   /** Ảnh tùy chọn, cùng index với comments. */
   comment_attachments?: Array<AutoCommentAttachment | null>;
+  /** "Buff 1 người": UID/vanity của người cần buff. Rỗng = comment bài mới của bất kỳ ai. */
+  target_user?: string;
+  /** "Buff 1 người": chỉ lấy bài đăng trong ngần này ngày (mặc định 1). */
+  target_max_age_days?: number;
 }
 
 export interface AutoCommentLog {
@@ -47,6 +51,8 @@ export interface AutoCommentRunResult {
   commentsPosted: number;
   postsTargeted: number;
   errors: string[];
+  /** Explains a successful run that had little or nothing to do. */
+  note?: string;
   logs: AutoCommentLog[];
 }
 

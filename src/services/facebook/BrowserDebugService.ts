@@ -46,6 +46,8 @@ export interface RenderFeedOptions {
   stableScrolls?: number;
   /** Stop scrolling once this returns true for the collected markup. */
   isEnough?: (html: string) => boolean;
+  /** Collect every GraphQL answer, not only the group feed's (other pages use other query names). */
+  allGraphql?: boolean;
 }
 
 /**
@@ -59,7 +61,9 @@ export async function renderGroupFeed(browser: AccountBrowserService, accountId:
       const graphqlResponses: string[] = [];
       page.on('response', async (response: any) => {
         const body = response.request().postData() || '';
-        if (!isFacebookGroupFeedGraphQLRequest(response.url(), body)) return;
+        if (options.allGraphql
+          ? !response.url().includes('/api/graphql/')
+          : !isFacebookGroupFeedGraphQLRequest(response.url(), body)) return;
         const text = await response.text().catch(() => '');
         if (text) graphqlResponses.push(text);
       });

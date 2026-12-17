@@ -8,7 +8,10 @@
  *     "Chọn nick seeding" picker; it cannot be enabled or run until one is chosen.
  *  3. Tools (collapsed): preview a group's newest posts with a seeding account
  *
- * A flow is only comments + groups: posts per run and run interval are derived from the nick's comment limit
+ * A "Buff 1 người" flow (target_user) likes and comments on one person's newest posts with built-in phrases and
+ * its own schedule; the limits below do not apply to it.
+ *
+ * An ordinary flow is only comments + groups: posts per run and run interval are derived from the nick's comment limit
  * (autoSchedule) on save, so each batch's quota gets used up evenly. Limits are edited per nick in the
  * Nick seeding tab (column "Giới hạn").
  */
@@ -137,6 +140,26 @@ const IconPlus = () => (
   </svg>
 );
 
+const BUFF_DEFAULTS = { max_posts_per_run: 5, schedule_minutes: 30, target_max_age_days: 1 };
+
+/** Whole number input: free typing, brought within min..max when left. */
+const NumberField: React.FC<{ value: number; min: number; max: number; onChange: (v: number) => void }> = ({ value, min, max, onChange }) => {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const clamp = (raw: string) => Math.min(max, Math.max(min, parseInt(raw, 10) || min));
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      className="w-24 h-11 px-4 rounded-lg border border-input bg-field text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-all"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => { const v = clamp(text); setText(String(v)); onChange(v); }}
+    />
+  );
+};
+
 export const AutoCommentView: React.FC = () => {
   // Flows, seeding accounts and per-nick quotas live in the FB Service store (shared with the other tabs).
   const configs = useFbServiceStore((s) => s.flows);
@@ -164,6 +187,10 @@ export const AutoCommentView: React.FC = () => {
   const [formMaxPosts, setFormMaxPosts] = useState(10);
   const [formSchedule, setFormSchedule] = useState(60);
   const [formEnabled, setFormEnabled] = useState(true);
+  // "Buff 1 người": like + comment on one person's newest posts, no templates, own schedule.
+  const [formMode, setFormMode] = useState<'anyone' | 'person'>('anyone');
+  const [formTargetUser, setFormTargetUser] = useState('');
+  const [formMaxAgeDays, setFormMaxAgeDays] = useState(BUFF_DEFAULTS.target_max_age_days);
   const [formGroupInput, setFormGroupInput] = useState('');
   const [formDocId, setFormDocId] = useState('');
   // Comment limits of the form's nick; the flow's schedule is derived from them on save.
@@ -261,8 +288,11 @@ export const AutoCommentView: React.FC = () => {
     setFormCommentsPerPost(2);
     setFormPickMode('sequential');
     setFormGroupIds([]);
-    setFormMaxPosts(10);
-    setFormSchedule(60);
+    setFormMaxPosts(BUFF_DEFAULTS.max_posts_per_run);
+    setFormSchedule(BUFF_DEFAULTS.schedule_minutes);
+    setFormMode('anyone');
+    setFormTargetUser('');
+    setFormMaxAgeDays(BUFF_DEFAULTS.target_max_age_days);
     setFormEnabled(true);
     setFormGroupInput('');
     setFormDocId('');
@@ -298,8 +328,12 @@ export const AutoCommentView: React.FC = () => {
     setFormCommentsPerPost(Math.max(1, Math.min(perPost, tpls.length)));
     setFormPickMode(config.comment_pick_mode === 'random' ? 'random' : 'sequential');
     setFormGroupIds(config.group_ids);
-    setFormMaxPosts(config.max_posts_per_run);
-    setFormSchedule(config.schedule_minutes);
+    // The two numbers are only shown for a person flow; switching an ordinary flow starts from the defaults.
+    setFormMaxPosts(config.target_user ? config.max_posts_per_run : BUFF_DEFAULTS.max_posts_per_run);
+    setFormSchedule(config.target_user ? config.schedule_minutes : BUFF_DEFAULTS.schedule_minutes);
+    setFormMode(config.target_user ? 'person' : 'anyone');
+    setFormTargetUser(config.target_user || '');
+    setFormMaxAgeDays(config.target_max_age_days || BUFF_DEFAULTS.target_max_age_days);
     setFormEnabled(config.enabled);
     setFormGroupInput('');
     setFormDocId(config.doc_id_create_comment || '');
@@ -310,16 +344,18 @@ export const AutoCommentView: React.FC = () => {
   const handleSaveConfig = async () => {
     if (!canCall()) return;
     if (!formAccountId) { setError('Vui lòng chọn nick seeding'); return; }
+    const buff = formMode === 'person';
+    if (buff && !formTargetUser.trim()) { setError('Vui lòng nhập link Facebook hoặc UID của người cần buff'); return; }
     // Mỗi mẫu trim whitespace; nếu trim rỗng → reject (yêu cầu người dùng xoá ô đó).
     const trimmed = formCommentTemplates.map((s) => s.trim());
-    if (trimmed.length === 0) { setError('Cần ít nhất 1 mẫu bình luận'); return; }
+    if (!buff && trimmed.length === 0) { setError('Cần ít nhất 1 mẫu bình luận'); return; }
     const blankIndex = trimmed.findIndex((s) => s.length === 0);
-    if (blankIndex >= 0) {
+    if (!buff && blankIndex >= 0) {
       setError(`Mẫu ${blankIndex + 1} đang trống (chỉ có khoảng trắng). Hãy nhập nội dung hoặc xoá mẫu.`);
       return;
     }
-    if (formCommentsPerPost < 1) { setError('Số bình luận trên mỗi bài phải ≥ 1'); return; }
-    if (formCommentsPerPost > trimmed.length) {
+    if (!buff && formCommentsPerPost < 1) { setError('Số bình luận trên mỗi bài phải ≥ 1'); return; }
+    if (!buff && formCommentsPerPost > trimmed.length) {
       setError(`Số bình luận trên mỗi bài (${formCommentsPerPost}) không thể lớn hơn số mẫu (${trimmed.length})`);
       return;
     }
@@ -332,18 +368,23 @@ export const AutoCommentView: React.FC = () => {
         id: selectedConfig?.id,
         account_id: formAccountId,
         // Lưu nguyên văn (chưa trim ở đây — đã validate bằng trimmed[] ở trên, nhưng giữ nội dung gốc để emoji/format không bị mất whitespace quan trọng).
-        comments: formCommentTemplates.map((s) => s),
-        comment_attachments: formCommentAttachments.map((attachment) => (
+        comments: buff ? [] : formCommentTemplates.map((s) => s),
+        comment_attachments: buff ? [] : formCommentAttachments.map((attachment) => (
           attachment ? { file_path: attachment.file_path } : null
         )),
         group_ids: formGroupIds,
         // Derived from the nick's limits; falls back to the stored values if they failed to load.
-        ...(formLimits
+        // A person flow keeps the two numbers from the form.
+        ...(formLimits && !buff
           ? autoSchedule(formLimits, formCommentsPerPost)
-          : { max_posts_per_run: formMaxPosts, schedule_minutes: formSchedule }),
+          : buff || !selectedConfig
+            ? { max_posts_per_run: formMaxPosts, schedule_minutes: formSchedule }
+            : { max_posts_per_run: selectedConfig.max_posts_per_run, schedule_minutes: selectedConfig.schedule_minutes }),
         enabled: formEnabled,
         doc_id_create_comment: formDocId.trim() || null,
-        comment_count_per_post: formCommentsPerPost,
+        comment_count_per_post: buff ? 1 : formCommentsPerPost,
+        target_user: buff ? formTargetUser.trim() : '',
+        target_max_age_days: formMaxAgeDays,
         comment_pick_mode: formPickMode,
       };
       const result = await ipc.autoComment.saveConfig(configData);
@@ -540,7 +581,9 @@ export const AutoCommentView: React.FC = () => {
             <h1 className="text-2xl font-semibold text-foreground">
               {selectedConfig ? 'Chỉnh sửa Auto Comment' : 'Tạo Auto Comment mới'}
             </h1>
-            <p className="text-muted-foreground mt-1">Chỉ cần nhập lời comment và group. Lịch chạy tự xếp theo giới hạn comment của nick seeding.</p>
+            <p className="text-muted-foreground mt-1">{formMode === 'person'
+              ? 'Chỉ cần nhập người cần buff và group. Nick seeding tự like và comment câu ngắn bất kỳ.'
+              : 'Chỉ cần nhập lời comment và group. Lịch chạy tự xếp theo giới hạn comment của nick seeding.'}</p>
           </div>
 
           {/* Error */}
@@ -575,8 +618,56 @@ export const AutoCommentView: React.FC = () => {
               )}
             </div>
 
-            {/* Section 2 - Comments */}
+            {/* Section 2 - Target */}
             <div className="bg-card rounded-xl border border-border p-6">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
+                  <IconUsers />
+                </div>
+                <h2 className="text-base font-semibold text-foreground">Đối tượng</h2>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {([
+                  ['anyone', 'Bài mới của bất kỳ ai', 'Mỗi bài comment một lượt, theo mẫu bạn nhập.'],
+                  ['person', 'Buff 1 người', 'Like và comment lại đều đặn vào bài mới của một người.'],
+                ] as const).map(([mode, title, hint]) => (
+                  <label
+                    key={mode}
+                    className={`flex items-start gap-2.5 px-3 py-2.5 rounded-lg border cursor-pointer transition-colors ${
+                      formMode === mode ? 'border-primary bg-primary/10' : 'border-border bg-card hover:bg-muted'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="flowMode"
+                      className="mt-0.5 accent-primary"
+                      checked={formMode === mode}
+                      onChange={() => setFormMode(mode)}
+                    />
+                    <span>
+                      <span className="block text-sm font-medium text-foreground">{title}</span>
+                      <span className="block text-xs text-muted-foreground mt-0.5">{hint}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              {formMode === 'person' && (
+                <div className="mt-4">
+                  <label htmlFor="buff-target" className="block text-sm font-medium text-foreground mb-2">Người cần buff</label>
+                  <input
+                    id="buff-target"
+                    type="text"
+                    className="w-full h-11 px-4 rounded-lg border border-input bg-field text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-all"
+                    placeholder="Link Facebook cá nhân hoặc UID"
+                    value={formTargetUser}
+                    onChange={(e) => setFormTargetUser(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Section 3 - Comments (a person flow uses built-in phrases) */}
+            {formMode === 'anyone' && <div className="bg-card rounded-xl border border-border p-6">
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
                   <IconMessage />
@@ -720,9 +811,9 @@ export const AutoCommentView: React.FC = () => {
                   </div>
                 </div>
               )}
-            </div>
+            </div>}
 
-            {/* Section 3 - Groups */}
+            {/* Section 4 - Groups */}
             <div className="bg-card rounded-xl border border-border p-6">
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
@@ -766,7 +857,7 @@ export const AutoCommentView: React.FC = () => {
               </div>
             </div>
 
-            {/* Section 4 - Settings */}
+            {/* Section 5 - Settings */}
             <div className="bg-card rounded-xl border border-border p-6">
               <div className="flex items-center gap-3 mb-6">
                 <div className="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center text-primary">
@@ -774,7 +865,27 @@ export const AutoCommentView: React.FC = () => {
                 </div>
                 <h2 className="text-base font-semibold text-foreground">Lịch chạy (tự động)</h2>
               </div>
-              {formLimits ? (() => {
+              {formMode === 'person' ? (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-6">
+                    {([
+                      ['Chạy mỗi', 'phút', formSchedule, setFormSchedule, 10, 1440],
+                      ['Mỗi lần', 'bài mới nhất', formMaxPosts, setFormMaxPosts, 1, 20],
+                      ['Bài trong vòng', 'ngày', formMaxAgeDays, setFormMaxAgeDays, 1, 30],
+                    ] as const).map(([label, unit, value, set, min, max]) => (
+                      <label key={label} className="flex items-center gap-2 text-sm text-foreground">
+                        {label}
+                        <NumberField value={value} min={min} max={max} onChange={set} />
+                        {unit}
+                      </label>
+                    ))}
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    Với từng bài: chưa like thì like, rồi comment 1 câu ngắn mỗi bài.
+                    Chế độ này không tính vào giới hạn comment của nick. Comment dày dễ bị Facebook khóa nick.
+                  </p>
+                </div>
+              ) : formLimits ? (() => {
                 const plan = autoSchedule(formLimits, formCommentsPerPost);
                 const perBatch = flowQuotaFit(formLimits, { ...plan, comment_count_per_post: formCommentsPerPost }).perBatch;
                 return (
@@ -929,7 +1040,8 @@ export const AutoCommentView: React.FC = () => {
             const fit = quota ? flowQuotaFit(quota.limits, config) : null;
             const planned = quota ? autoSchedule(quota.limits, config.comment_count_per_post || 1) : null;
             // Only offer a re-plan when it would change something.
-            const offPlan = Boolean(planned && (planned.max_posts_per_run !== config.max_posts_per_run || planned.schedule_minutes !== config.schedule_minutes));
+            // A person flow has its own schedule, never the automatic one.
+            const offPlan = Boolean(!config.target_user && planned && (planned.max_posts_per_run !== config.max_posts_per_run || planned.schedule_minutes !== config.schedule_minutes));
             const saving = !!savingFlow[config.id];
             const hb = account ? healthBadge(account.health) : null;
             return (
@@ -943,10 +1055,10 @@ export const AutoCommentView: React.FC = () => {
                       {config.group_ids.length > 1 && <Badge size="sm">+{config.group_ids.length - 1}</Badge>}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1.5"><MessageSquareIcon className="size-3.5" />{config.comments.length} mẫu comment</span>
+                      <span className="flex items-center gap-1.5"><MessageSquareIcon className="size-3.5" />{config.target_user ? `Buff ${config.target_user}` : `${config.comments.length} mẫu comment`}</span>
                       <span aria-hidden="true">·</span>
                       <span className="flex items-center gap-1.5"><ClockIcon className="size-3.5" />Mỗi {config.schedule_minutes} phút · {config.max_posts_per_run} bài/lần</span>
-                      {quota && (
+                      {quota && !config.target_user && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums" title={limitStatus(quota).text}>{flowQuotaLine(quota)}</span>
@@ -1057,7 +1169,7 @@ export const AutoCommentView: React.FC = () => {
                     })()}
                     <span>· {new Date(latestJob.scheduled_at).toLocaleString('vi-VN')}</span>
                     {latestJob.error && (
-                      <span className="truncate text-destructive" title={latestJob.error}>— {latestJob.error.slice(0, 80)}</span>
+                      <span className={cn('truncate', latestJob.status !== 'success' && 'text-destructive')} title={latestJob.error}>— {latestJob.error.slice(0, 80)}</span>
                     )}
                   </div>
                 )}
@@ -1106,7 +1218,7 @@ export const AutoCommentView: React.FC = () => {
                                   <td className="py-2 pr-2 text-muted-foreground">{j.trigger === 'manual' ? 'Thủ công' : 'Tự động'}</td>
                                   <td className="py-2 pr-2 text-foreground">{j.posts_targeted}</td>
                                   <td className="py-2 pr-2 text-foreground">{j.comments_posted}</td>
-                                  <td className="max-w-[11rem] truncate py-2 pr-2 text-destructive" title={j.error || ''}>
+                                  <td className={cn('max-w-[11rem] truncate py-2 pr-2', j.status !== 'success' && 'text-destructive')} title={j.error || ''}>
                                     {j.error || '—'}
                                   </td>
                                   <td className="flex items-center gap-2 py-2 pr-2">

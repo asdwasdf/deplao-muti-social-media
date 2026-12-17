@@ -15,13 +15,19 @@ export interface BrowserCommentInput {
   text: string;
   /** Absolute path of the image to attach, already validated. */
   imagePath?: string;
+  /** Also like the post when this account has not reacted to it yet. Never removes or changes a reaction. */
+  like?: boolean;
 }
 
 export interface BrowserCommentResult {
   success: boolean;
   commentId?: string;
   error?: string;
+  /** Only with `like`: what happened to the like. A failed like does not fail the comment. */
+  like?: LikeOutcome;
 }
+
+export type LikeOutcome = 'liked' | 'already' | 'failed';
 
 export interface BrowserCommenter {
   comment(input: BrowserCommentInput): Promise<BrowserCommentResult>;
@@ -51,6 +57,25 @@ export function parseCreateCommentResponse(text: string): BrowserCommentResult {
   return { success: false, error: message ? `Facebook từ chối comment: ${message}` : 'Facebook không trả về comment mới' };
 }
 
+const REACTION = '(?:Thích|Yêu thích|Thương thương|Haha|Wow|Buồn|Phẫn nộ|Like|Love|Care|Sad|Angry)';
+/** "Like", "React with Like to X's post", … */
+const UNLIKED_LABEL = new RegExp("^(?:Thích|Like|React with Like to .+ post|Bày tỏ cảm xúc Thích .*bài viết.*)$", 'i');
+/** "Remove Like", "Remove Like from X's post", "Change Like reaction", … */
+const REACTED_LABEL = new RegExp(`^(?:(?:Gỡ|Bỏ|Remove) (?:cảm xúc )?${REACTION}(?: (?:from|khỏi) .*(?:post|bài viết).*)?|(?:Đổi cảm xúc|Change) ${REACTION}(?: reaction)?)$`, 'i');
+
+/** State of a post's like button by its label; null when the label is another button's. */
+export function reactionState(label: string | null | undefined): 'none' | 'reacted' | null {
+  const text = String(label ?? '').trim();
+  if (UNLIKED_LABEL.test(text)) return 'none';
+  return REACTED_LABEL.test(text) ? 'reacted' : null;
+}
+
+/** The browser's reaction request (CometUFIFeedbackReactMutation). */
+export function isReactRequest(url: string, body: string): boolean {
+  if (!url.includes('/api/graphql/')) return false;
+  return /FeedbackReact/i.test(new URLSearchParams(body).get('fb_api_req_friendly_name') || '');
+}
+
 /** Multi-line comment text as lines: the comment box sends on Enter, so lines are joined with Shift+Enter. */
 export function commentLines(text: string): string[] {
   return String(text).replace(/\r\n?/g, '\n').split('\n');
@@ -63,6 +88,48 @@ class PageCommenter implements BrowserCommenter {
   constructor(private page: any) {}
 
   async comment(input: BrowserCommentInput): Promise<BrowserCommentResult> {
+    let like: LikeOutcome | undefined;
+    const result = await this.postComment(input, async (box) => { if (input.like) like = await this.likePost(box); });
+    return like ? { ...result, like } : result;
+  }
+
+  /**
+   * Clicks the like button of the post this comment box belongs to, unless the account already reacted. Facebook opens
+   * a post over the group feed, whose posts have the same buttons: the search climbs from the comment box and stops at
+   * the closest match.
+   */
+  private async likePost(box: any): Promise<LikeOutcome> {
+    const page = this.page;
+    try {
+      const found = await box.evaluateHandle((el: any, { unliked, reacted }: { unliked: string; reacted: string }) => {
+        const matches = new RegExp(`${unliked}|${reacted}`, 'i');
+        for (let area = el.parentElement; area; area = area.parentElement) {
+          for (const button of area.querySelectorAll('[role="button"][aria-label]')) {
+            const size = button.getBoundingClientRect();
+            // Comments are labelled articles with like buttons of their own.
+            if (matches.test(button.getAttribute('aria-label').trim()) && size.width > 0 && size.height > 0
+              && !button.closest('[role="article"][aria-label]')) return button;
+          }
+        }
+        return null;
+      }, { unliked: UNLIKED_LABEL.source, reacted: REACTED_LABEL.source });
+      const button = found.asElement();
+      if (!button) return 'failed';
+      if (reactionState(await button.getAttribute('aria-label')) === 'reacted') return 'already';
+      const answer = page.waitForResponse(
+        (r: any) => isReactRequest(r.url(), r.request().postData() || ''),
+        { timeout: 15000 },
+      ).catch(() => null);
+      await button.click({ timeout: 10000 });
+      const response = await answer;
+      if (!response || !response.ok()) return 'failed';
+      return /"errors"\s*:/.test(await response.text().catch(() => '')) ? 'failed' : 'liked';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  private async postComment(input: BrowserCommentInput, onReady: (box: any) => Promise<void>): Promise<BrowserCommentResult> {
     const page = this.page;
     try {
       await page.goto(input.postUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -73,6 +140,7 @@ class PageCommenter implements BrowserCommenter {
         return { success: false, error: 'Không tìm thấy ô bình luận (bài có thể đã tắt bình luận)' };
       }
 
+      await onReady(box);
       await box.click();
       const lines = commentLines(input.text);
       for (let i = 0; i < lines.length; i++) {
