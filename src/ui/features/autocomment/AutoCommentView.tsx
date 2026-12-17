@@ -3,7 +3,7 @@
  * "Auto comment" tab of FB Service: flows run by the service with seeding accounts.
  *
  *  1. Worker line + "Tạo flow" (the tab's only primary action)
- *  2. Flow cards: groups, templates, schedule, the assigned nick's batch usage, enable switch, run/edit/menu.
+ *  2. Flow cards, split into "Tương tác 1 người" and "Rải comment group": groups, templates, schedule, the assigned nick's batch usage, enable switch, run/edit/menu.
  *     A flow without a seeding account (imported legacy flows, or its nick was removed) shows an inline
  *     "Chọn nick seeding" picker; it cannot be enabled or run until one is chosen.
  *  3. Tools (collapsed): preview a group's newest posts with a seeding account
@@ -22,7 +22,7 @@ import {
   Badge, Button, Dialog, DialogFooter, DialogHeader, DialogTitle, DialogDescription,
   DropdownMenu, DropdownMenuItem, DropdownMenuSeparator, Select, Switch,
 } from '@/components/ui';
-import { AlertIcon, ClockIcon, MessageSquareIcon, MoreHorizontalIcon, PlusIcon } from '@/components/common/icons';
+import { AlertIcon, ClockIcon, HeartIcon, MegaphoneIcon, MessageSquareIcon, MoreHorizontalIcon, PlusIcon } from '@/components/common/icons';
 import { cn } from '@/lib/cn';
 import { buildFacebookGroupPostUrl } from './postUrl';
 import { autoSchedule, flowQuotaFit, limitStatus } from './limitView';
@@ -139,6 +139,17 @@ const IconPlus = () => (
     <line x1="5" y1="12" x2="19" y2="12"/>
   </svg>
 );
+
+const FLOW_SECTIONS = [
+  {
+    kind: 'person', title: 'Tương tác 1 người', Icon: HeartIcon, tint: 'bg-success/15 text-success',
+    hint: 'Like và comment lại đều đặn vào bài mới của một người.',
+  },
+  {
+    kind: 'anyone', title: 'Rải comment group', Icon: MegaphoneIcon, tint: 'bg-primary/15 text-primary',
+    hint: 'Comment theo mẫu vào bài mới của bất kỳ ai trong group.',
+  },
+] as const;
 
 const BUFF_DEFAULTS = { max_posts_per_run: 5, schedule_minutes: 30, target_max_age_days: 1 };
 
@@ -628,8 +639,8 @@ export const AutoCommentView: React.FC = () => {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {([
-                  ['anyone', 'Bài mới của bất kỳ ai', 'Mỗi bài comment một lượt, theo mẫu bạn nhập.'],
-                  ['person', 'Buff 1 người', 'Like và comment lại đều đặn vào bài mới của một người.'],
+                  ['anyone', 'Rải comment group', 'Comment theo mẫu vào bài mới của bất kỳ ai.'],
+                  ['person', 'Tương tác 1 người', 'Like và comment lại đều đặn vào bài mới của một người.'],
                 ] as const).map(([mode, title, hint]) => (
                   <label
                     key={mode}
@@ -1026,10 +1037,27 @@ export const AutoCommentView: React.FC = () => {
         </div>
       )}
 
-      {/* Flow cards */}
-      {configs.length > 0 && (
-        <div className="flex flex-col gap-3">
-          {configs.map((config, flowIndex) => {
+      {/* Flow cards, one section per kind. Flow numbers count across both, as in the service's messages. */}
+      {FLOW_SECTIONS.map((section) => {
+        const flows = configs
+          .map((config, flowIndex) => ({ config, flowIndex }))
+          .filter(({ config }) => Boolean(config.target_user) === (section.kind === 'person'));
+        if (flows.length === 0) return null;
+        return (
+        <section key={section.kind} aria-labelledby={`flows-${section.kind}`} className="mb-6 flex flex-col gap-3">
+          <div className="flex items-center gap-3">
+            <span className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg', section.tint)}>
+              <section.Icon className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 id={`flows-${section.kind}`} className="flex items-center gap-2 text-base font-semibold text-foreground">
+                {section.title}
+                <Badge size="sm">{flows.length} flow</Badge>
+              </h2>
+              <p className="text-13 text-muted-foreground">{section.hint}</p>
+            </div>
+          </div>
+          {flows.map(({ config, flowIndex }) => {
             const account = accountMap.get(config.account_id);
             const needsNick = !account;
             const quota = account ? quotas[account.id] : undefined;
@@ -1050,14 +1078,17 @@ export const AutoCommentView: React.FC = () => {
                   {/* Summary */}
                   <div className="flex min-w-[16rem] flex-1 flex-col gap-1.5">
                     <div className="flex min-w-0 items-center gap-2">
-                      <h3 className="truncate text-sm font-semibold text-foreground">Flow {flowIndex + 1}</h3>
+                      <h3 className="truncate text-sm font-semibold text-foreground" title={config.target_user ? `UID ${config.target_user}` : undefined}>
+                        {config.target_user ? config.target_name || `UID ${config.target_user}` : `Flow ${flowIndex + 1}`}
+                      </h3>
+                      {config.target_user && <span className="shrink-0 text-xs text-subtle-foreground">Flow {flowIndex + 1}</span>}
                       {config.group_ids[0] && <Badge size="sm" className="max-w-[12rem] truncate" title={config.group_ids.join(', ')}>Nhóm {config.group_ids[0]}</Badge>}
                       {config.group_ids.length > 1 && <Badge size="sm">+{config.group_ids.length - 1}</Badge>}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                      <span className="flex items-center gap-1.5"><MessageSquareIcon className="size-3.5" />{config.target_user ? `Buff ${config.target_user}` : `${config.comments.length} mẫu comment`}</span>
+                      <span className="flex items-center gap-1.5"><MessageSquareIcon className="size-3.5" />{config.target_user ? 'Like + comment hỏi mua' : `${config.comments.length} mẫu comment`}</span>
                       <span aria-hidden="true">·</span>
-                      <span className="flex items-center gap-1.5"><ClockIcon className="size-3.5" />Mỗi {config.schedule_minutes} phút · {config.max_posts_per_run} bài/lần</span>
+                      <span className="flex items-center gap-1.5"><ClockIcon className="size-3.5" />Mỗi {config.schedule_minutes} phút · {config.max_posts_per_run} bài/lần{config.target_user ? ` · bài trong ${config.target_max_age_days || 1} ngày` : ''}</span>
                       {quota && !config.target_user && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -1243,8 +1274,9 @@ export const AutoCommentView: React.FC = () => {
               </div>
             );
           })}
-        </div>
-      )}
+        </section>
+        );
+      })}
 
       {/* Tools: preview a group's newest posts (does not change any flow) */}
       {accounts.length > 0 && running && (

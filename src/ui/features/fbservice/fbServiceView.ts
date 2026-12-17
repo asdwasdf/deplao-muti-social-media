@@ -24,6 +24,8 @@ export interface AutoCommentConfig {
   target_user?: string;
   /** With target_user: how old a post may be, in days. */
   target_max_age_days?: number;
+  /** Display name of target_user, read from their posts. Set by the service, never from the form. */
+  target_name?: string;
 }
 
 export function statusBadge(s: FbServiceStatusDto): ToneLabel {

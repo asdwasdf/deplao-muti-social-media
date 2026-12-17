@@ -115,6 +115,18 @@ test('the age limit is the flow\'s own setting and survives a save', async () =>
   expect(await run()).toMatchObject({ success: true, commentsPosted: 1 });
 });
 
+test('the person\'s name is learned on a run and dropped when the target changes', async () => {
+  const s = { ...story('101', 1), actors: [{ id: U, name: 'Trang Phạm' }] };
+  render.mockResolvedValue(feed(s));
+  const { run, id } = make();
+  await run();
+  expect(service.getConfig(id)!.target_name).toBe('Trang Phạm');
+  service.saveConfig({ ...service.getConfig(id)!, schedule_minutes: 60 });
+  expect(service.getConfig(id)!.target_name).toBe('Trang Phạm');
+  service.saveConfig({ ...service.getConfig(id)!, target_user: '100099999999999' });
+  expect(service.getConfig(id)!.target_name).toBe('');
+});
+
 test('a failed like keeps the comment and is shown in the log', async () => {
   render.mockResolvedValue(feed(story('101', 1)));
   comment.mockResolvedValue({ success: true, like: 'failed' });
@@ -163,4 +175,36 @@ test('a 30-minute flow runs every 30 minutes, not every other tick', async () =>
     await jest.advanceTimersByTimeAsync(64 * 60_000);
     expect(enqueue).toHaveBeenCalledTimes(3);
   } finally { jest.useRealTimers(); }
+});
+
+describe('two flows buffing the same person', () => {
+  const G2 = '352410827176554';
+  const base = { account_id: 'acc', comments: [], group_ids: [G], target_user: U, max_posts_per_run: 5, schedule_minutes: 30, enabled: true };
+
+  test('same account, person and group is refused, on create and on enable', () => {
+    make({ enabled: true });
+    expect(() => service.saveConfig({ ...base, group_ids: [G2, G] })).toThrow(`group ${G} ở Flow 1`);
+    const off = service.saveConfig({ ...base, enabled: false });
+    expect(() => service.saveConfig({ ...service.getConfig(off)!, enabled: true })).toThrow('Flow 1');
+  });
+
+  test('another group, person or account is fine, and so is editing the flow itself', () => {
+    const { id } = make({ enabled: true });
+    service.saveConfig({ ...base, group_ids: [G2] });
+    service.saveConfig({ ...base, target_user: '100099999999999' });
+    service.saveConfig({ ...base, account_id: 'acc2' });
+    service.saveConfig({ ...base, target_user: '', comments: ['hi'] });
+    service.saveConfig({ ...service.getConfig(id)!, schedule_minutes: 60 });
+    expect(service.getConfigs()).toHaveLength(5);
+  });
+
+  test('a clash hidden by a profile name is caught when the newer flow runs', async () => {
+    render.mockImplementation(async (_b, _a, url) => url.includes('/groups/')
+      ? feed(story('101', 1))
+      : { success: true, url, html: `{"userVanity":"nguyen.van.a","userID":"${U}"}` });
+    const { run } = make({ enabled: true, created_at: 1 });
+    const second = service.saveConfig({ ...base, target_user: 'nguyen.van.a', created_at: 2 });
+    expect(await service.runConfig(service.getConfig(second)!)).toMatchObject({ success: false, commentsPosted: 0, errors: [expect.stringContaining('Flow 1')] });
+    expect((await run()).commentsPosted).toBe(1);
+  });
 });

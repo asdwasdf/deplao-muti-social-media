@@ -694,6 +694,7 @@ export class FacebookAutoCommentService {
       comment_count_per_post: row.comment_count_per_post == null ? undefined : Number(row.comment_count_per_post),
       comment_pick_mode: row.comment_pick_mode === 'random' ? 'random' : 'sequential',
       target_user: row.target_user || '',
+      target_name: row.target_name || '',
       target_max_age_days: normalizeMaxAgeDays(row.target_max_age_days),
     };
   }
@@ -998,6 +999,10 @@ export class FacebookAutoCommentService {
     } catch (err: any) {
       return fail(err.message);
     }
+    // Saved as a profile name in one flow and a UID in the other, the same person only shows now. The older flow runs on.
+    const clash = this.findBuffClash({ ...config, target_user: userId });
+    const ownNumber = this.getConfigs().findIndex((c) => c.id === config.id) + 1;
+    if (clash && clash.flowNumber < ownNumber) return fail(clash.message);
 
     const posts: MemberPost[] = [];
     for (const groupId of config.group_ids) {
@@ -1008,6 +1013,11 @@ export class FacebookAutoCommentService {
         Logger.warn(`[AutoComment.buff] group=${groupId} user=${userId}: ${err.message}`);
         result.errors.push(`Group ${groupId}: ${err.message}`);
       }
+    }
+
+    const name = posts.find((p) => p.authorName)?.authorName;
+    if (name && name !== config.target_name) {
+      this.db.run(`UPDATE fb_auto_comment_configs SET target_name = ? WHERE id = ? AND target_user = ?`, [name, config.id, userId]);
     }
 
     const now = this.now();
@@ -1065,6 +1075,28 @@ export class FacebookAutoCommentService {
     // One unreadable group must stay visible even when the others worked.
     if (result.success && result.errors.length > 0) result.note = summarizeJobErrors(result.errors);
     return result;
+  }
+
+  /**
+   * Another enabled flow in which the same account already buffs the same person in one of these groups: both would
+   * comment on the same posts. `flowNumber` is the flow's number on screen.
+   */
+  private findBuffClash(
+    flow: Pick<AutoCommentConfig, 'id' | 'account_id' | 'target_user' | 'group_ids'>,
+  ): { flowNumber: number; message: string } | null {
+    if (!flow.account_id) return null;
+    const flows = this.getConfigs();
+    for (const [index, other] of flows.entries()) {
+      if (other.id === flow.id || !other.enabled || other.account_id !== flow.account_id) continue;
+      if ((other.target_user || '').toLowerCase() !== (flow.target_user || '').toLowerCase()) continue;
+      const shared = flow.group_ids.filter((g) => other.group_ids.includes(g));
+      if (shared.length === 0) continue;
+      return {
+        flowNumber: index + 1,
+        message: `Nick này đang buff người này trong group ${shared.join(', ')} ở Flow ${index + 1}. Hãy sửa Flow ${index + 1} thay vì tạo thêm`,
+      };
+    }
+    return null;
   }
 
   /** The flow's target as a numeric UID; a vanity name is looked up once and the UID saved on the flow. */
@@ -1374,6 +1406,10 @@ export class FacebookAutoCommentService {
     }
     const targetUser = parseTargetUser(config.target_user);
     if (config.target_user && !targetUser) throw new Error('Link Facebook hoặc UID của người cần buff không hợp lệ');
+    if (targetUser && config.enabled) {
+      const clash = this.findBuffClash({ id, account_id: config.account_id || '', target_user: targetUser, group_ids: normalizedGroups });
+      if (clash) throw new Error(clash.message);
+    }
     const previousPaths = config.id ? this.getConfigImagePaths(config.id) : [];
 
     this.db.run(
@@ -1389,6 +1425,7 @@ export class FacebookAutoCommentService {
          schedule_minutes = excluded.schedule_minutes, enabled = excluded.enabled, updated_at = excluded.updated_at,
          doc_id_create_comment = excluded.doc_id_create_comment, comment_count_per_post = excluded.comment_count_per_post,
          comment_pick_mode = excluded.comment_pick_mode, comment_attachments = excluded.comment_attachments,
+         target_name = CASE WHEN target_user = excluded.target_user THEN target_name ELSE '' END,
          target_user = excluded.target_user, target_max_age_days = excluded.target_max_age_days`,
       [id, config.workspace_id || '', config.account_id || '',
        JSON.stringify(comments),

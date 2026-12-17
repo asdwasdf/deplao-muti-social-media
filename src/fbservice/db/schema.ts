@@ -50,6 +50,8 @@ export function ensureSchema(db: SqliteConnection): void {
   // "Buff 1 người": the person (UID or vanity name) whose posts the flow comments on; empty = anyone's new posts.
   addColumnIfMissing(db, 'fb_auto_comment_configs', 'target_user', "TEXT DEFAULT ''");
   addColumnIfMissing(db, 'fb_auto_comment_configs', 'target_max_age_days', 'INTEGER DEFAULT 1');
+  // Shown in the UI; learned from the person's posts on a run.
+  addColumnIfMissing(db, 'fb_auto_comment_configs', 'target_name', "TEXT DEFAULT ''");
   addColumnIfMissing(db, 'fb_auto_comment_logs', 'job_id', 'TEXT DEFAULT NULL');
   db.exec('CREATE INDEX IF NOT EXISTS idx_fb_auto_comment_logs_job ON fb_auto_comment_logs(job_id)');
 }

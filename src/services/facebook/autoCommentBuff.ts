@@ -74,6 +74,7 @@ export interface MemberPost {
   groupId: string;
   /** ms */
   timestamp: number;
+  authorName?: string;
 }
 
 /** JSON documents in a page: embedded <script type="application/json"> blocks and GraphQL response lines. */
@@ -93,7 +94,7 @@ function jsonDocuments(markup: string): any[] {
 /** Subtrees that describe something other than the post itself: shared posts, its comments. */
 const FOREIGN_KEYS = /^(attached_story|attachments|feedback|comments?|interesting_top_level_comments|comment_rendering_instance.*)$/;
 
-interface StoryFacts { author?: string; time?: number; inGroup?: boolean }
+interface StoryFacts { author?: string; authorName?: string; time?: number; inGroup?: boolean }
 
 function readStory(node: any, postId: string, groupNames: string[], facts: StoryFacts): void {
   if (!node || typeof node !== 'object') return;
@@ -101,6 +102,7 @@ function readStory(node: any, postId: string, groupNames: string[], facts: Story
   // A nested story with its own, different post id is not this post.
   if (node.post_id && String(node.post_id) !== postId) return;
   if (!facts.author && node.actors?.[0]?.id) facts.author = String(node.actors[0].id);
+  if (!facts.authorName && node.actors?.[0]?.name && String(node.actors[0].id) === facts.author) facts.authorName = String(node.actors[0].name);
   const time = Number(node.creation_time);
   if (!facts.time && time > 0) facts.time = time < 10_000_000_000 ? time * 1000 : time;
   for (const key of Object.keys(node)) {
@@ -144,7 +146,7 @@ export function extractMemberPosts(markup: string, groupId: string, userId: stri
   jsonDocuments(markup).forEach(walk);
   return Array.from(found.entries())
     .filter(([, f]) => f.inGroup && f.author === userId && f.time)
-    .map(([postId, f]) => ({ postId, groupId, timestamp: f.time! }));
+    .map(([postId, f]) => ({ postId, groupId, timestamp: f.time!, ...(f.authorName ? { authorName: f.authorName } : {}) }));
 }
 
 /** What this flow did to a post within the window. */

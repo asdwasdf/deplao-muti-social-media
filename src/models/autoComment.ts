@@ -32,6 +32,8 @@ export interface AutoCommentConfig {
   target_user?: string;
   /** "Buff 1 người": chỉ lấy bài đăng trong ngần này ngày (mặc định 1). */
   target_max_age_days?: number;
+  /** Display name of target_user, read from their posts. Set by the service, never from the form. */
+  target_name?: string;
 }
 
 export interface AutoCommentLog {
