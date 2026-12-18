@@ -13,7 +13,8 @@ import { trx } from '@/lib/i18n/trx';
 import { supportsSpread } from './spreadAccounts';
 
 /** "Danh sách người nhận": build a reusable list from the groups of one Zalo account, re-scan, view, delete. */
-export default function AudienceListsPanel() {
+/** `onChanged`: the lists were created / rescanned / deleted, so the parent (list count, "Tạo chiến dịch rải") reloads. */
+export default function AudienceListsPanel({ onChanged }: { onChanged?: () => void } = {}) {
   const accounts = useAccountStore(s => s.accounts);
   const showNotification = useAppStore(s => s.showNotification);
   const zaloAccounts = useMemo(() => accounts.filter(supportsSpread), [accounts]);
@@ -68,6 +69,7 @@ export default function AudienceListsPanel() {
         showNotification(tr('Đã lưu danh sách: {{added}} người nhận', { added: res.data.total }), 'success');
         setName('');
         await loadLists();
+    onChanged?.();
       } else {
         showNotification(res?.error || tr('Không tạo được danh sách'), 'error');
       }
@@ -91,6 +93,7 @@ export default function AudienceListsPanel() {
     if (!res?.success) showNotification(res?.error || tr('Không xóa được danh sách'), 'error');
     if (viewList?.id === l.id) setViewList(null);
     await loadLists();
+    onChanged?.();
   };
 
   const view = async (l: AudienceList) => {

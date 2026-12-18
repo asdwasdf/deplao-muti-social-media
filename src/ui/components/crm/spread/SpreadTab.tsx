@@ -64,7 +64,7 @@ export default function SpreadTab() {
         </div>
       </div>
       <div className="flex flex-1 flex-col overflow-hidden">
-        {view === 'lists' ? <AudienceListsPanel />
+        {view === 'lists' ? <AudienceListsPanel onChanged={load} />
           : activeId ? <SpreadDetail spreadId={activeId} onChanged={load} />
           : <EmptyState className="h-full" icon={<CampaignIcon className="h-6 w-6" />} title={tr('Chọn chiến dịch rải để xem chi tiết')} />}
       </div>
