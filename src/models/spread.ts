@@ -26,6 +26,8 @@ export interface SpreadCampaign {
   name: string;
   list_id: number;
   template_message: string;
+  /** Photo paths sent with the message (empty = text only). */
+  images: string[];
   opt_out_enabled: boolean;
   opt_out_line: string;
   daily_limit: number;

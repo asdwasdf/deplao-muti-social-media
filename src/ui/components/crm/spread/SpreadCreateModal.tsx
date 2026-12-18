@@ -27,6 +27,7 @@ export default function SpreadCreateModal({ lists, onClose, onCreated }: Props) 
   const [name, setName] = useState('');
   const [listId, setListId] = useState<number>(lists[0]?.id ?? 0);
   const [message, setMessage] = useState('');
+  const [images, setImages] = useState<string[]>([]);
   const [optOutEnabled, setOptOutEnabled] = useState(true);
   const [optOutLine, setOptOutLine] = useState(DEFAULT_OPT_OUT_LINE);
   const [dailyLimit, setDailyLimit] = useState('20');
@@ -57,6 +58,7 @@ export default function SpreadCreateModal({ lists, onClose, onCreated }: Props) 
           name: name.trim(),
           list_id: listId,
           template_message: message,
+          images,
           opt_out_enabled: optOutEnabled,
           opt_out_line: optOutLine,
           daily_limit: Number(dailyLimit),
@@ -99,6 +101,7 @@ export default function SpreadCreateModal({ lists, onClose, onCreated }: Props) 
 
           <SpreadMessageFields
             message={message} onMessage={setMessage}
+            images={images} onImages={setImages}
             optOutEnabled={optOutEnabled} onOptOutEnabled={setOptOutEnabled}
             optOutLine={optOutLine} onOptOutLine={setOptOutLine}
           />

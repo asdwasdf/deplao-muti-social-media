@@ -8,7 +8,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import type { Account, Message, Contact, CRMNote, CRMCampaign, CRMCampaignContact, CRMSendLog, CRMCampaignStatus, CRMContactStatus } from '../../models';
 import type { AudienceList, AudienceMember, SpreadCampaign, SpreadTarget } from '../../models/spread';
 import { shuffleIds, SPREAD_CHILD_STOP_AFTER_FAILURES, startOfLocalDay, type SpreadTargetStatus } from '../../shared/crm/spread/spreadRules';
-import { withOptOutLine } from '../../shared/crm/spread/optOut';
+import { buildChildTemplate } from '../../shared/crm/spread/optOut';
 import type { TelegramPeer } from '../../models/telegram/telegram';
 import { CHANNEL } from '../../ui/lib/channels/channelHelper';
 import { getTelegramMessagePreview } from '../telegram/messages/TelegramMessagePreview';
@@ -1436,6 +1436,7 @@ class DatabaseService {
             CREATE INDEX IF NOT EXISTS idx_crm_campaigns ON crm_campaigns(owner_zalo_id, status);
         `);
         // Migration: add new columns if they don't exist yet (existing DBs)
+        try { this.exec(`ALTER TABLE crm_spread_campaigns ADD COLUMN images TEXT NOT NULL DEFAULT '[]'`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN friend_request_message TEXT NOT NULL DEFAULT ''`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN campaign_type TEXT NOT NULL DEFAULT 'message'`); } catch {}
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN mixed_config TEXT NOT NULL DEFAULT '{}'`); } catch {}
@@ -9032,8 +9033,10 @@ class DatabaseService {
     }
 
     private mapSpreadCampaign(r: any): SpreadCampaign {
+        let images: string[] = [];
+        try { const p = JSON.parse(r.images || '[]'); if (Array.isArray(p)) images = p.filter((x: any) => typeof x === 'string'); } catch {}
         return {
-            id: r.id, name: r.name, list_id: r.list_id, template_message: r.template_message,
+            id: r.id, name: r.name, list_id: r.list_id, template_message: r.template_message, images,
             opt_out_enabled: !!r.opt_out_enabled, opt_out_line: r.opt_out_line,
             daily_limit: r.daily_limit, delay_min: r.delay_min, delay_max: r.delay_max,
             daily_start_time: r.daily_start_time, skip_already_sent: !!r.skip_already_sent,
@@ -9127,9 +9130,9 @@ class DatabaseService {
             return this.transaction(() => {
                 const now = Date.now();
                 const spreadId = this.runInsert(
-                    `INSERT INTO crm_spread_campaigns (name, list_id, template_message, opt_out_enabled, opt_out_line, daily_limit, delay_min, delay_max, daily_start_time, skip_already_sent, status, created_at)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,'active',?)`,
-                    [c.name, c.list_id, c.template_message, c.opt_out_enabled ? 1 : 0, c.opt_out_line, c.daily_limit, c.delay_min, c.delay_max, c.daily_start_time, c.skip_already_sent ? 1 : 0, now],
+                    `INSERT INTO crm_spread_campaigns (name, list_id, template_message, images, opt_out_enabled, opt_out_line, daily_limit, delay_min, delay_max, daily_start_time, skip_already_sent, status, created_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,'active',?)`,
+                    [c.name, c.list_id, c.template_message, JSON.stringify(c.images ?? []), c.opt_out_enabled ? 1 : 0, c.opt_out_line, c.daily_limit, c.delay_min, c.delay_max, c.daily_start_time, c.skip_already_sent ? 1 : 0, now],
                 );
                 if (!spreadId) throw new Error('insert spread returned 0');
 
@@ -9149,7 +9152,7 @@ class DatabaseService {
                     ins.run(spreadId, m.global_id, m.display_name || '', status, error);
                 }
 
-                const message = withOptOutLine(c.template_message, c.opt_out_enabled, c.opt_out_line);
+                const message = buildChildTemplate(c.template_message, c.images, c.opt_out_enabled, c.opt_out_line);
                 const delayMid = Math.round((c.delay_min + c.delay_max) / 2);
                 // Children auto-stop after a few failed strangers (stop_strangers_only: a friend's send neither counts nor resets)
                 for (const sender of senderZaloIds) {
@@ -9399,22 +9402,45 @@ class DatabaseService {
      * Changes the message of a spread: the spread row and every child that is not 'done' (the queue reads the child's
      * template at send time, so the next sends use it; messages already sent stay as they were).
      */
-    public updateSpreadMessage(id: number, template: string, optOutEnabled: boolean, optOutLine: string): boolean {
+    public updateSpreadMessage(id: number, template: string, optOutEnabled: boolean, optOutLine: string, images: string[] = []): boolean {
         if (!this.initialized) return false;
         try {
             return this.transaction(() => {
                 const changed = this.runChanges(
-                    `UPDATE crm_spread_campaigns SET template_message=?, opt_out_enabled=?, opt_out_line=? WHERE id=?`,
-                    [template, optOutEnabled ? 1 : 0, optOutLine, id],
+                    `UPDATE crm_spread_campaigns SET template_message=?, images=?, opt_out_enabled=?, opt_out_line=? WHERE id=?`,
+                    [template, JSON.stringify(images), optOutEnabled ? 1 : 0, optOutLine, id],
                 );
                 if (changed !== 1) return false;
                 this.run(
                     `UPDATE crm_campaigns SET template_message=?, updated_at=? WHERE spread_id=? AND status<>'done'`,
-                    [withOptOutLine(template, optOutEnabled, optOutLine), Date.now(), id],
+                    [buildChildTemplate(template, images, optOutEnabled, optOutLine), Date.now(), id],
                 );
                 return true;
             });
         } catch (err: any) { Logger.error(`[DB] updateSpreadMessage: ${err.message}`); return false; }
+    }
+
+    /**
+     * Changes the sending limits of a spread: the spread row and every child that is not 'done'. The queue and the claim
+     * cap read the child row before each send, so the new limits apply from the next send.
+     */
+    public updateSpreadSettings(id: number, s: { daily_limit: number; delay_min: number; delay_max: number; daily_start_time: string }): boolean {
+        if (!this.initialized) return false;
+        try {
+            return this.transaction(() => {
+                const changed = this.runChanges(
+                    `UPDATE crm_spread_campaigns SET daily_limit=?, delay_min=?, delay_max=?, daily_start_time=? WHERE id=?`,
+                    [s.daily_limit, s.delay_min, s.delay_max, s.daily_start_time, id],
+                );
+                if (changed !== 1) return false;
+                this.run(
+                    `UPDATE crm_campaigns SET daily_send_limit=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, daily_start_time=?, updated_at=?
+                     WHERE spread_id=? AND status<>'done'`,
+                    [s.daily_limit, Math.round((s.delay_min + s.delay_max) / 2), s.delay_min, s.delay_max, s.daily_start_time, Date.now(), id],
+                );
+                return true;
+            });
+        } catch (err: any) { Logger.error(`[DB] updateSpreadSettings: ${err.message}`); return false; }
     }
 
     /** Child campaigns of a spread, one per sender account. */

@@ -13,6 +13,9 @@ const DEFAULT_DELAY_MAX = 130;
 const DEFAULT_START_TIME = '08:00';
 const DEFAULT_DAILY_LIMIT = 20;
 
+const cleanImages = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((p): p is string => typeof p === 'string' && p.length > 0) : [];
+
 const fail = (e: any) => ({ success: false, error: e?.message || String(e) });
 
 function startQueues(owners: string[]): void {
@@ -70,6 +73,7 @@ export function registerSpreadIpc(): void {
                 name: String(campaign?.name || list.name),
                 list_id: list.id,
                 template_message: String(campaign.template_message),
+                images: cleanImages(campaign?.images),
                 opt_out_enabled: !!campaign?.opt_out_enabled,
                 opt_out_line: String(campaign?.opt_out_line ?? ''),
                 daily_limit: Math.floor(dailyLimit),
@@ -108,7 +112,7 @@ export function registerSpreadIpc(): void {
         } catch (e: any) { return fail(e); }
     });
 
-    ipcMain.handle('spread:updateMessage', async (_e, p: { id: number; template_message: string; opt_out_enabled: boolean; opt_out_line: string }) => {
+    ipcMain.handle('spread:updateMessage', async (_e, p: { id: number; template_message: string; images?: string[]; opt_out_enabled: boolean; opt_out_line: string }) => {
         try {
             const db = DatabaseService.getInstance();
             const spread = db.getSpreadCampaign(Number(p?.id));
@@ -118,11 +122,35 @@ export function registerSpreadIpc(): void {
             if (!template.trim()) return { success: false, error: tr('Nội dung tin nhắn không được để trống') };
             // Same rule as create: one plain message for everybody, no multi-block / random content
             if (looksLikeJsonBlocks(template)) return { success: false, error: tr('Chiến dịch rải chỉ gửi một nội dung tin nhắn dạng chữ') };
-            if (!db.updateSpreadMessage(spread.id, template, !!p?.opt_out_enabled, String(p?.opt_out_line ?? ''))) {
+            if (!db.updateSpreadMessage(spread.id, template, !!p?.opt_out_enabled, String(p?.opt_out_line ?? ''), cleanImages(p?.images))) {
                 return { success: false, error: tr('Không lưu được tin nhắn') };
             }
             db.save();
             EventBroadcaster.emit('crm:campaignChanged', { action: 'message', spreadId: spread.id });
+            return { success: true };
+        } catch (e: any) { return fail(e); }
+    });
+
+    ipcMain.handle('spread:updateSettings', async (_e, p: { id: number; daily_limit: number; delay_min: number; delay_max: number; daily_start_time: string }) => {
+        try {
+            const db = DatabaseService.getInstance();
+            const spread = db.getSpreadCampaign(Number(p?.id));
+            if (!spread) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            if (spread.status === 'done') return { success: false, error: tr('Chiến dịch đã kết thúc') };
+            const dailyLimit = Math.floor(Number(p?.daily_limit));
+            if (!(dailyLimit >= 1)) return { success: false, error: tr('Giới hạn mỗi ngày phải từ 1 trở lên') };
+            const delayMin = Math.max(1, Number(p?.delay_min) || DEFAULT_DELAY_MIN);
+            const delayMax = Math.max(delayMin, Number(p?.delay_max) || delayMin);
+            const startTime = /^\d{2}:\d{2}$/.test(String(p?.daily_start_time)) ? String(p.daily_start_time) : spread.daily_start_time;
+            if (!db.updateSpreadSettings(spread.id, { daily_limit: dailyLimit, delay_min: delayMin, delay_max: delayMax, daily_start_time: startTime })) {
+                return { success: false, error: tr('Không lưu được cài đặt') };
+            }
+            db.save();
+            // A sender that stopped on "Hết lượt hôm nay" (daily limit reached) picks up again when the limit was raised
+            if (spread.status === 'active') {
+                startQueues(db.getSpreadChildren(spread.id).filter(c => c.status === 'active').map(c => c.owner_zalo_id));
+            }
+            EventBroadcaster.emit('crm:campaignChanged', { action: 'settings', spreadId: spread.id });
             return { success: true };
         } catch (e: any) { return fail(e); }
     });

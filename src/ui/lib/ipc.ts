@@ -812,7 +812,8 @@ declare global {
           removeSender: (params: { id: number; zaloId: string }) => Promise<{ success: boolean; error?: string }>;
           removeOptOut: (params: { globalId: string }) => Promise<{ success: boolean; error?: string }>;
           /** New message for the people not sent yet (every sender that is still in the spread). */
-          updateMessage: (params: { id: number; template_message: string; opt_out_enabled: boolean; opt_out_line: string }) => Promise<{ success: boolean; error?: string }>;
+          updateMessage: (params: { id: number; template_message: string; images?: string[]; opt_out_enabled: boolean; opt_out_line: string }) => Promise<{ success: boolean; error?: string }>;
+          updateSettings: (params: { id: number; daily_limit: number; delay_min: number; delay_max: number; daily_start_time: string }) => Promise<{ success: boolean; error?: string }>;
           /** Progress of an audience list build; returns the unsubscribe function. */
           onBuildProgress: (cb: (p: { done: number; total: number }) => void) => () => void;
         };

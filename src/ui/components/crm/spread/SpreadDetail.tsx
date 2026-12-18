@@ -1,3 +1,4 @@
+import { toLocalMediaUrl } from '@/lib/media/localMedia';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ipc, { type SpreadDetailDto } from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
@@ -11,6 +12,7 @@ import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 import { supportsSpread } from './spreadAccounts';
 import SpreadEditMessageModal from './SpreadEditMessageModal';
+import SpreadEditSettingsModal from './SpreadEditSettingsModal';
 
 type StatusFilter = 'all' | 'pending' | 'sent' | 'failed' | 'skipped' | 'opted_out';
 
@@ -27,6 +29,7 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
   const [senderFilter, setSenderFilter] = useState('all');
   const [visible, setVisible] = useState(PAGE);
   const [editingMessage, setEditingMessage] = useState(false);
+  const [editingSettings, setEditingSettings] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
@@ -136,7 +139,10 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
           </Badge>
           <div className="flex-1" />
           {campaign.status !== 'done' && (
-            <Button variant="outline" size="sm" onClick={() => setEditingMessage(true)}>{tr('Sửa tin nhắn')}</Button>
+            <>
+              <Button variant="outline" size="sm" onClick={() => setEditingSettings(true)}>{tr('Sửa giới hạn')}</Button>
+              <Button variant="outline" size="sm" onClick={() => setEditingMessage(true)}>{tr('Sửa tin nhắn')}</Button>
+            </>
           )}
           {campaign.status === 'active' && (
             <Button variant="secondary" size="sm" leftIcon={<PauseIcon className="h-4 w-4" />} onClick={() => setStatus('paused')}>{tr('Tạm dừng')}</Button>
@@ -154,6 +160,14 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
         </p>
         <div className="mt-3 rounded-lg border border-border bg-background px-3 py-2">
           <p className="mb-1 text-11 font-medium text-muted-foreground">{tr('Tin nhắn đang gửi')}</p>
+          {(campaign.images?.length ?? 0) > 0 && (
+            <div className="mb-1.5 flex flex-wrap gap-1">
+              {campaign.images.map((p, i) => (
+                <img key={`${p}-${i}`} src={toLocalMediaUrl(p)} alt="" className="h-10 w-10 rounded border border-input object-cover"
+                  onError={e => { (e.target as HTMLImageElement).style.opacity = '0.3'; }} />
+              ))}
+            </div>
+          )}
           <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs text-foreground">{campaign.template_message}</p>
           {campaign.opt_out_enabled && campaign.opt_out_line && (
             <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{campaign.opt_out_line}</p>
@@ -164,10 +178,13 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
       <div className="flex-shrink-0 p-5">
         <div className="mb-2 flex items-center justify-between">
           <h4 className="text-xs font-semibold text-foreground">{tr('Tài khoản gửi')}</h4>
-          {addable.length > 0 && (
+          {addable.length > 0 ? (
             <DropdownMenu align="end" trigger={<Button variant="outline" size="sm" leftIcon={<PlusIcon className="h-4 w-4" />}>{tr('Thêm acc')}</Button>}>
               {addable.map(a => <DropdownMenuItem key={a.zalo_id} onSelect={() => addSender(a.zalo_id)}>{a.full_name || a.zalo_id}</DropdownMenuItem>)}
             </DropdownMenu>
+          ) : (
+            <Button variant="outline" size="sm" disabled leftIcon={<PlusIcon className="h-4 w-4" />}
+              title={tr('Mọi tài khoản Zalo đã có trong chiến dịch')}>{tr('Thêm acc')}</Button>
           )}
         </div>
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
@@ -236,6 +253,9 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
       </div>
       {editingMessage && (
         <SpreadEditMessageModal campaign={campaign} onClose={() => setEditingMessage(false)} onSaved={() => void load()} />
+      )}
+      {editingSettings && (
+        <SpreadEditSettingsModal campaign={campaign} onClose={() => setEditingSettings(false)} onSaved={() => void load()} />
       )}
     </div>
   );

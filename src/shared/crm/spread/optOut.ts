@@ -33,6 +33,17 @@ export function withOptOutLine(template: string, enabled: boolean, line?: string
   return `${template}\n\n${line}`;
 }
 
+/**
+ * Template a child campaign sends: the plain text (with the opt-out line) when there are no photos, else one JSON block
+ * `{ mode: 'all', blocks: [{ text, images }] }` (the ordinary campaign content format), so the queue sends photo + text.
+ */
+export function buildChildTemplate(text: string, images: string[] | undefined, enabled: boolean, line?: string | null): string {
+  const message = withOptOutLine(text, enabled, line);
+  const photos = (images ?? []).filter(p => typeof p === 'string' && p.length > 0);
+  if (!photos.length) return message;
+  return JSON.stringify({ mode: 'all', blocks: [{ id: 'spread', text: message, images: photos, videos: [], files: [] }] });
+}
+
 /** True when an incoming message is an opt-out reply from a contact this spread already messaged. */
 export function matchOptOut(
   msg: { isSelf: boolean; uidFrom: string; ts: number; text: string },
