@@ -9,6 +9,7 @@ import { CampaignProgressBar } from '@/components/crm/campaigns/CampaignParts';
 import type { SpreadTarget } from '../../../../models/spread';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
+import { supportsSpread } from './spreadAccounts';
 
 type StatusFilter = 'all' | 'pending' | 'sent' | 'failed' | 'skipped' | 'opted_out';
 
@@ -114,7 +115,7 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
   };
 
   const taken = new Set(detail.senders.map(s => s.zaloId));
-  const addable = accounts.filter(a => (!a.channel || a.channel === 'zalo') && !taken.has(a.zalo_id));
+  const addable = accounts.filter(a => supportsSpread(a) && !taken.has(a.zalo_id));
 
   const FILTERS: Array<[StatusFilter, string]> = [
     ['all', tr('Tất cả')], ['pending', tr('Chờ gửi')], ['sent', tr('Đã gửi')],

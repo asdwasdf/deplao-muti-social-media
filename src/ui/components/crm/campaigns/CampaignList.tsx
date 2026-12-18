@@ -151,7 +151,9 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
                     title={c.created_at ? tr('{{name}} · tạo {{v1}}', { name: c.name, v1: formatDay(c.created_at) }) : c.name}>
                     {c.name}
                   </p>
-                  {/* Stop row selection for the menu trigger and its (portaled) items. */}
+                  {/* Stop row selection for the menu trigger and its (portaled) items. A spread child is managed from its
+                      spread: no status / clone / delete actions here (the main process rejects delete and clone too). */}
+                  {!spreadChild && (
                   <div className="-mr-1 shrink-0" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
                     <DropdownMenu align="end" trigger={
                       <button type="button" aria-label={tr('Thao tác chiến dịch')}
@@ -178,6 +180,7 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
                       </DropdownMenuItem>
                     </DropdownMenu>
                   </div>
+                  )}
                 </div>
                 <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-11 text-muted-foreground">
                   <span className={cn('inline-flex shrink-0 items-center gap-1 font-medium', autoStopped ? 'text-destructive' : STATUS_TEXT[status])}

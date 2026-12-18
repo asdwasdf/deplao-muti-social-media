@@ -11,8 +11,10 @@ import { DEFAULT_OPT_OUT_LINE } from '../../../../shared/crm/spread/optOut';
 import type { AudienceList } from '../../../../models/spread';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
+import { supportsSpread } from './spreadAccounts';
 
-const TEMPLATE_VARS = ['{name}', '{userId}'];
+// Personalization is {name} only (spec): the message is otherwise the same for everybody
+const TEMPLATE_VARS = ['{name}'];
 
 interface Props {
   lists: AudienceList[];
@@ -23,7 +25,7 @@ interface Props {
 export default function SpreadCreateModal({ lists, onClose, onCreated }: Props) {
   const accounts = useAccountStore(s => s.accounts);
   const showNotification = useAppStore(s => s.showNotification);
-  const zaloAccounts = useMemo(() => accounts.filter(a => !a.channel || a.channel === 'zalo'), [accounts]);
+  const zaloAccounts = useMemo(() => accounts.filter(supportsSpread), [accounts]);
 
   const [name, setName] = useState('');
   const [listId, setListId] = useState<number>(lists[0]?.id ?? 0);

@@ -10,12 +10,13 @@ import { UsersIcon } from '@/components/common/icons';
 import type { AudienceList, AudienceMember } from '../../../../models/spread';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
+import { supportsSpread } from './spreadAccounts';
 
 /** "Danh sách người nhận": build a reusable list from the groups of one Zalo account, re-scan, view, delete. */
 export default function AudienceListsPanel() {
   const accounts = useAccountStore(s => s.accounts);
   const showNotification = useAppStore(s => s.showNotification);
-  const zaloAccounts = useMemo(() => accounts.filter(a => !a.channel || a.channel === 'zalo'), [accounts]);
+  const zaloAccounts = useMemo(() => accounts.filter(supportsSpread), [accounts]);
 
   const [lists, setLists] = useState<AudienceList[]>([]);
   const [sourceId, setSourceId] = useState('');
