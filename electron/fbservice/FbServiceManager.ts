@@ -33,7 +33,11 @@ export interface ManagerDeps {
   appVersion: string;
   entryPath: string;
   execPath: string;
-  browserExecutablePath: string;
+  /**
+   * Looked up at each spawn, never at construction: a missing browser (throws) then fails only that start, with its reason
+   * in the status. Resolving it in getInstance() threw inside main's IPC registration and left every later handler unregistered.
+   */
+  resolveBrowserPath: () => string;
   spawn: (cmd: string, args: string[], opts: any) => any;
   isPidAlive: (pid: number) => boolean;
   /**
@@ -350,7 +354,8 @@ export class FbServiceManager extends EventEmitter {
   }
 
   private async spawnAndAttach(allowVersionRestart: boolean, avoidPid?: number): Promise<ClientLike> {
-    const { dataDir, appVersion, browserExecutablePath } = this.deps;
+    const { dataDir, appVersion } = this.deps;
+    const browserExecutablePath = this.deps.resolveBrowserPath();
     fs.mkdirSync(dataDir, { recursive: true });
     const creds = this.credentials();
     const child = this.deps.spawn(this.deps.execPath, [this.deps.entryPath], {
@@ -459,7 +464,7 @@ function productionDeps(): ManagerDeps {
     // dist-electron/electron/fbservice -> dist-electron/src/fbservice/main.js
     entryPath: path.join(__dirname, '../../src/fbservice/main.js'),
     execPath: process.execPath,
-    browserExecutablePath: resolvePlaywrightBrowserPath(),
+    resolveBrowserPath: () => resolvePlaywrightBrowserPath(),
     spawn,
     isPidAlive: (pid: number) => { try { process.kill(pid, 0); return true; } catch (e: any) { return e?.code === 'EPERM'; } },
     kill: (pid: number, force?: boolean) => { try { process.kill(pid, force ? 'SIGKILL' : 'SIGTERM'); } catch { /* already gone */ } },

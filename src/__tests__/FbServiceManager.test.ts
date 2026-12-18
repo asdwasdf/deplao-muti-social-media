@@ -70,7 +70,7 @@ describe('FbServiceManager', () => {
       appVersion: '2.0.0',
       entryPath: '/x/main.js',
       execPath: '/x/electron',
-      browserExecutablePath: '/x/chrome',
+      resolveBrowserPath: () => '/x/chrome',
       pollIntervalMs: 5,
       startTimeoutMs: 400,
       healthTimeoutMs: 40,
@@ -132,6 +132,16 @@ describe('FbServiceManager', () => {
     healthBy = new Map();
     spawnExitCode = null;
     stdinFails = false;
+  });
+
+  it('a missing browser fails the start with its reason instead of throwing at construction', async () => {
+    const m = new FbServiceManager(makeDeps({
+      resolveBrowserPath: () => { throw new Error('Không tìm thấy Playwright Chromium (chrome).'); },
+    }));
+    expect(m.status().state).toBe('stopped');
+    await expect(m.ensureRunning()).rejects.toThrow('Playwright Chromium');
+    expect(spawnCalls).toBe(0);
+    expect(m.status()).toEqual({ state: 'stopped', error: expect.stringContaining('Playwright Chromium') });
   });
 
   it('spawns once when service.json has a dead pid', async () => {
