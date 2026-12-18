@@ -9177,18 +9177,29 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] claimNextSpreadTarget: ${err.message}`); return null; }
     }
 
-    /** Stores the resolved per-account uid and queues the matching pending contact in the claimer's child campaign. */
-    public setSpreadTargetResolved(targetId: number, uid: string): void {
-        if (!this.initialized) return;
+    /**
+     * Stores the resolved per-account uid and queues the pending child contact. Guarded: only applies while the target is still
+     * claimed by `zaloId` and unresolved (a slow async decrypt must not write into a re-claimed target). Returns true when applied.
+     */
+    public setSpreadTargetResolved(targetId: number, zaloId: string, uid: string): boolean {
+        if (!this.initialized) return false;
         try {
-            this.transaction(() => {
-                this.run(`UPDATE crm_spread_targets SET claimed_uid=? WHERE id=?`, [uid, targetId]);
-                const t = this.queryOne<any>(`SELECT spread_id, claimed_by, display_name FROM crm_spread_targets WHERE id=?`, [targetId]);
-                if (!t) return;
-                const child = this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?`, [t.spread_id, t.claimed_by]);
-                if (child) this.addCampaignContacts(child.id, t.claimed_by, [{ contactId: uid, displayName: t.display_name }]);
+            return this.transaction(() => {
+                const changed = this.runChanges(
+                    `UPDATE crm_spread_targets SET claimed_uid=? WHERE id=? AND status='claimed' AND claimed_by=? AND claimed_uid=''`,
+                    [uid, targetId, zaloId],
+                );
+                if (changed !== 1) return false;
+                const t = this.queryOne<any>(`SELECT spread_id, display_name FROM crm_spread_targets WHERE id=?`, [targetId]);
+                const child = t && this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?`, [t.spread_id, zaloId]);
+                if (!child) throw new Error('no child campaign');
+                this.run(
+                    `INSERT OR IGNORE INTO crm_campaign_contacts (campaign_id, owner_zalo_id, contact_id, display_name, avatar, phone, status, sent_at, retry_count, error) VALUES (?,?,?,?,'','','pending',0,0,'')`,
+                    [child.id, zaloId, uid, t.display_name || ''],
+                );
+                return true;
             });
-        } catch (err: any) { Logger.error(`[DB] setSpreadTargetResolved: ${err.message}`); }
+        } catch (err: any) { Logger.error(`[DB] setSpreadTargetResolved: ${err.message}`); return false; }
     }
 
     public setSpreadTargetStatus(targetId: number, status: SpreadTargetStatus, error?: string): void {
@@ -9208,7 +9219,13 @@ class DatabaseService {
             return this.transaction(() => {
                 const where = zaloId ? `spread_id=? AND status='claimed' AND claimed_by=?` : `spread_id=? AND status='claimed'`;
                 const params = zaloId ? [spreadId, zaloId] : [spreadId];
-                const rows = this.query<any>(`SELECT id, claimed_by, claimed_uid FROM crm_spread_targets WHERE ${where}`, params);
+                // A target whose child contact is mid-send ('sending') must stay claimed so finishContact can still find it
+                const rows = this.query<any>(
+                    `SELECT t.id, t.claimed_by, t.claimed_uid FROM crm_spread_targets t WHERE ${where.replace(/\b(spread_id|status|claimed_by)\b/g, 't.$1')}
+                     AND NOT EXISTS (SELECT 1 FROM crm_campaign_contacts cc JOIN crm_campaigns c ON c.id=cc.campaign_id
+                        WHERE c.spread_id=t.spread_id AND cc.owner_zalo_id=t.claimed_by AND cc.contact_id=t.claimed_uid AND cc.status='sending')`,
+                    params,
+                );
                 for (const r of rows) {
                     if (r.claimed_uid) {
                         this.run(
