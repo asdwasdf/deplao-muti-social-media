@@ -6,6 +6,9 @@ import { FB_TEMPLATE_MSG_TYPE, FB_UNDECRYPTABLE_ATTACHMENT, fbTemplateFromAttach
 import { FB_POLL_MSG_TYPE } from '../../shared/facebook/facebookSpecialMessages';
 import BetterSqlite3 from 'better-sqlite3';
 import type { Account, Message, Contact, CRMNote, CRMCampaign, CRMCampaignContact, CRMSendLog, CRMCampaignStatus, CRMContactStatus } from '../../models';
+import type { AudienceList, AudienceMember, SpreadCampaign, SpreadTarget } from '../../models/spread';
+import { shuffleIds, type SpreadTargetStatus } from '../../shared/crm/spread/spreadRules';
+import { withOptOutLine } from '../../shared/crm/spread/optOut';
 import type { TelegramPeer } from '../../models/telegram/telegram';
 import { CHANNEL } from '../../ui/lib/channels/channelHelper';
 import { getTelegramMessagePreview } from '../telegram/messages/TelegramMessagePreview';
@@ -1252,6 +1255,9 @@ class DatabaseService {
             CREATE INDEX IF NOT EXISTS idx_group_member ON page_group_member(owner_zalo_id, group_id);
         `);
 
+        // Cross-account token (zca-js encryptGlobalID) of the member, filled lazily for spread audiences
+        try { this.exec(`ALTER TABLE page_group_member ADD COLUMN global_id TEXT DEFAULT ''`); } catch {}
+
         // Sticker cache - device-wide (no owner_zalo_id)
         this.exec(`
             CREATE TABLE IF NOT EXISTS stickers (
@@ -1469,6 +1475,65 @@ class DatabaseService {
         `);
         // The migration must run AFTER the table exists (a new DB would throw if ALTER runs before CREATE)
         try { this.exec(`ALTER TABLE crm_campaign_contacts ADD COLUMN phone TEXT NOT NULL DEFAULT ''`); } catch {}
+
+        // Multi-account spread campaigns: audience lists, spreads, per-person targets and opt-outs. global_id = zca-js encryptGlobalID token.
+        try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN spread_id INTEGER DEFAULT NULL`); } catch {}
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS crm_audience_lists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                source_zalo_id TEXT NOT NULL DEFAULT '',
+                source_group_ids TEXT NOT NULL DEFAULT '[]',
+                member_count INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS crm_audience_members (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                list_id INTEGER NOT NULL,
+                global_id TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                avatar TEXT NOT NULL DEFAULT '',
+                source_uid TEXT NOT NULL DEFAULT '',
+                group_ids TEXT NOT NULL DEFAULT '[]',
+                UNIQUE(list_id, global_id)
+            );
+            CREATE TABLE IF NOT EXISTS crm_spread_campaigns (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                list_id INTEGER NOT NULL,
+                template_message TEXT NOT NULL DEFAULT '',
+                opt_out_enabled INTEGER NOT NULL DEFAULT 1,
+                opt_out_line TEXT NOT NULL DEFAULT '',
+                daily_limit INTEGER NOT NULL DEFAULT 0,
+                delay_min INTEGER NOT NULL DEFAULT 60,
+                delay_max INTEGER NOT NULL DEFAULT 90,
+                daily_start_time TEXT NOT NULL DEFAULT '08:00',
+                skip_already_sent INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS crm_spread_targets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                spread_id INTEGER NOT NULL,
+                global_id TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                claimed_by TEXT NOT NULL DEFAULT '',
+                claimed_uid TEXT NOT NULL DEFAULT '',
+                claimed_at INTEGER NOT NULL DEFAULT 0,
+                sent_at INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                UNIQUE(spread_id, global_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_spread_targets ON crm_spread_targets(spread_id, status);
+            CREATE TABLE IF NOT EXISTS crm_opt_outs (
+                global_id TEXT PRIMARY KEY,
+                via_zalo_id TEXT NOT NULL DEFAULT '',
+                text TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+        `);
 
         this.exec(`
             CREATE TABLE IF NOT EXISTS crm_send_log (
@@ -8952,6 +9017,313 @@ class DatabaseService {
             );
         } catch (err: any) { Logger.error(`[DB] updateCampaignContactId: ${err.message}`); }
     }
+
+    // ─── Spread campaigns ───────────────────────────────────────────────────────
+
+    private mapAudienceList(r: any): AudienceList {
+        let groups: string[] = [];
+        try { groups = JSON.parse(r.source_group_ids || '[]'); } catch {}
+        return { id: r.id, name: r.name, source_zalo_id: r.source_zalo_id, source_group_ids: groups, member_count: r.member_count || 0, created_at: r.created_at, updated_at: r.updated_at };
+    }
+
+    private mapSpreadCampaign(r: any): SpreadCampaign {
+        return {
+            id: r.id, name: r.name, list_id: r.list_id, template_message: r.template_message,
+            opt_out_enabled: !!r.opt_out_enabled, opt_out_line: r.opt_out_line,
+            daily_limit: r.daily_limit, delay_min: r.delay_min, delay_max: r.delay_max,
+            daily_start_time: r.daily_start_time, skip_already_sent: !!r.skip_already_sent,
+            status: r.status, created_at: r.created_at,
+        };
+    }
+
+    public upsertAudienceList(l: Omit<AudienceList, 'id' | 'member_count' | 'created_at' | 'updated_at'> & { id?: number }): number {
+        if (!this.initialized) return 0;
+        try {
+            const now = Date.now();
+            const groups = JSON.stringify(l.source_group_ids || []);
+            if (l.id) {
+                this.run(`UPDATE crm_audience_lists SET name=?, source_zalo_id=?, source_group_ids=?, updated_at=? WHERE id=?`, [l.name, l.source_zalo_id, groups, now, l.id]);
+                return l.id;
+            }
+            return this.runInsert(
+                `INSERT INTO crm_audience_lists (name, source_zalo_id, source_group_ids, member_count, created_at, updated_at) VALUES (?,?,?,0,?,?)`,
+                [l.name, l.source_zalo_id, groups, now, now],
+            );
+        } catch (err: any) { Logger.error(`[DB] upsertAudienceList: ${err.message}`); return 0; }
+    }
+
+    /** INSERT OR IGNORE on (list_id, global_id); returns the number of rows actually inserted. */
+    public addAudienceMembers(listId: number, members: AudienceMember[]): number {
+        if (!this.initialized || !members.length) return 0;
+        try {
+            return this.transaction(() => {
+                const stmt = conn().prepare(
+                    `INSERT OR IGNORE INTO crm_audience_members (list_id, global_id, display_name, avatar, source_uid, group_ids) VALUES (?,?,?,?,?,?)`,
+                );
+                let inserted = 0;
+                for (const m of members) {
+                    inserted += Number(stmt.run(listId, m.global_id, m.display_name || '', m.avatar || '', m.source_uid || '', JSON.stringify(m.group_ids || [])).changes) || 0;
+                }
+                this.run(
+                    `UPDATE crm_audience_lists SET member_count=(SELECT COUNT(*) FROM crm_audience_members WHERE list_id=?), updated_at=? WHERE id=?`,
+                    [listId, Date.now(), listId],
+                );
+                return inserted;
+            });
+        } catch (err: any) { Logger.error(`[DB] addAudienceMembers: ${err.message}`); return 0; }
+    }
+
+    public getAudienceLists(): AudienceList[] {
+        if (!this.initialized) return [];
+        try {
+            return this.query<any>(`SELECT * FROM crm_audience_lists ORDER BY id DESC`).map(r => this.mapAudienceList(r));
+        } catch (err: any) { Logger.error(`[DB] getAudienceLists: ${err.message}`); return []; }
+    }
+
+    public getAudienceMembers(listId: number): AudienceMember[] {
+        if (!this.initialized) return [];
+        try {
+            return this.query<any>(`SELECT * FROM crm_audience_members WHERE list_id=? ORDER BY id`, [listId]).map(r => {
+                let groups: string[] = [];
+                try { groups = JSON.parse(r.group_ids || '[]'); } catch {}
+                return { global_id: r.global_id, display_name: r.display_name, avatar: r.avatar, source_uid: r.source_uid, group_ids: groups };
+            });
+        } catch (err: any) { Logger.error(`[DB] getAudienceMembers: ${err.message}`); return []; }
+    }
+
+    public deleteAudienceList(id: number): void {
+        if (!this.initialized) return;
+        try {
+            this.transaction(() => {
+                this.run(`DELETE FROM crm_audience_members WHERE list_id=?`, [id]);
+                this.run(`DELETE FROM crm_audience_lists WHERE id=?`, [id]);
+            });
+        } catch (err: any) { Logger.error(`[DB] deleteAudienceList: ${err.message}`); }
+    }
+
+    /** Writes the cross-account global_id token onto page_group_member rows, keyed by member_id. */
+    public setGroupMemberGlobalIds(ownerZaloId: string, map: Record<string, string>): void {
+        if (!this.initialized) return;
+        try {
+            this.transaction(() => {
+                const stmt = conn().prepare(`UPDATE page_group_member SET global_id=? WHERE owner_zalo_id=? AND member_id=?`);
+                for (const [memberId, gid] of Object.entries(map)) stmt.run(gid, ownerZaloId, memberId);
+            });
+        } catch (err: any) { Logger.error(`[DB] setGroupMemberGlobalIds: ${err.message}`); }
+    }
+
+    /**
+     * One transaction: spread row, shuffled targets (opt-outs and, optionally, people already sent in another spread are
+     * stored as 'skipped'), and one ordinary active child crm_campaigns per sender carrying spread_id.
+     */
+    public createSpreadCampaign(c: Omit<SpreadCampaign, 'id' | 'status' | 'created_at'>, senderZaloIds: string[]): number {
+        if (!this.initialized) return 0;
+        try {
+            return this.transaction(() => {
+                const now = Date.now();
+                const spreadId = this.runInsert(
+                    `INSERT INTO crm_spread_campaigns (name, list_id, template_message, opt_out_enabled, opt_out_line, daily_limit, delay_min, delay_max, daily_start_time, skip_already_sent, status, created_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,'active',?)`,
+                    [c.name, c.list_id, c.template_message, c.opt_out_enabled ? 1 : 0, c.opt_out_line, c.daily_limit, c.delay_min, c.delay_max, c.daily_start_time, c.skip_already_sent ? 1 : 0, now],
+                );
+                if (!spreadId) throw new Error('insert spread returned 0');
+
+                const optedOut = new Set(this.query<any>(`SELECT global_id FROM crm_opt_outs`).map(r => r.global_id));
+                const alreadySent = new Set(c.skip_already_sent
+                    ? this.query<any>(`SELECT DISTINCT global_id FROM crm_spread_targets WHERE status='sent' AND spread_id<>?`, [spreadId]).map(r => r.global_id)
+                    : []);
+                const members = shuffleIds(this.query<any>(`SELECT global_id, display_name FROM crm_audience_members WHERE list_id=? ORDER BY id`, [c.list_id]));
+                const ins = conn().prepare(
+                    `INSERT OR IGNORE INTO crm_spread_targets (spread_id, global_id, display_name, status, error) VALUES (?,?,?,?,?)`,
+                );
+                for (const m of members) {
+                    let status: SpreadTargetStatus = 'pending';
+                    let error = '';
+                    if (optedOut.has(m.global_id)) { status = 'skipped'; error = 'đã từ chối nhận tin'; }
+                    else if (alreadySent.has(m.global_id)) { status = 'skipped'; error = 'đã gửi ở chiến dịch khác'; }
+                    ins.run(spreadId, m.global_id, m.display_name || '', status, error);
+                }
+
+                const message = withOptOutLine(c.template_message, c.opt_out_enabled, c.opt_out_line);
+                const delayMid = Math.round((c.delay_min + c.delay_max) / 2);
+                for (const sender of senderZaloIds) {
+                    this.runInsert(
+                        `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, spread_id, created_at, updated_at)
+                         VALUES (?, 'zalo', ?, ?, 'message', 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [sender, c.name, message, delayMid, c.delay_min, c.delay_max, c.daily_limit, c.daily_start_time, spreadId, now, now],
+                    );
+                }
+                return spreadId;
+            });
+        } catch (err: any) { Logger.error(`[DB] createSpreadCampaign: ${err.message}`); return 0; }
+    }
+
+    /** Atomically claims the next pending, non-opted-out target for this sender; null when none is left. */
+    public claimNextSpreadTarget(spreadId: number, zaloId: string, now: number): SpreadTarget | null {
+        if (!this.initialized) return null;
+        try {
+            return this.transaction(() => {
+                const next = this.queryOne<any>(
+                    `SELECT id FROM crm_spread_targets WHERE spread_id=? AND status='pending' AND global_id NOT IN (SELECT global_id FROM crm_opt_outs) ORDER BY id LIMIT 1`,
+                    [spreadId],
+                );
+                if (!next) return null;
+                const changed = this.runChanges(
+                    `UPDATE crm_spread_targets SET status='claimed', claimed_by=?, claimed_at=? WHERE id=? AND status='pending'`,
+                    [zaloId, now, next.id],
+                );
+                return changed ? this.queryOne<SpreadTarget>(`SELECT * FROM crm_spread_targets WHERE id=?`, [next.id]) || null : null;
+            });
+        } catch (err: any) { Logger.error(`[DB] claimNextSpreadTarget: ${err.message}`); return null; }
+    }
+
+    /** Stores the resolved per-account uid and queues the matching pending contact in the claimer's child campaign. */
+    public setSpreadTargetResolved(targetId: number, uid: string): void {
+        if (!this.initialized) return;
+        try {
+            this.transaction(() => {
+                this.run(`UPDATE crm_spread_targets SET claimed_uid=? WHERE id=?`, [uid, targetId]);
+                const t = this.queryOne<any>(`SELECT spread_id, claimed_by, display_name FROM crm_spread_targets WHERE id=?`, [targetId]);
+                if (!t) return;
+                const child = this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?`, [t.spread_id, t.claimed_by]);
+                if (child) this.addCampaignContacts(child.id, t.claimed_by, [{ contactId: uid, displayName: t.display_name }]);
+            });
+        } catch (err: any) { Logger.error(`[DB] setSpreadTargetResolved: ${err.message}`); }
+    }
+
+    public setSpreadTargetStatus(targetId: number, status: SpreadTargetStatus, error?: string): void {
+        if (!this.initialized) return;
+        try {
+            this.run(
+                `UPDATE crm_spread_targets SET status=?, error=?, sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END WHERE id=?`,
+                [status, error || '', status, Date.now(), targetId],
+            );
+        } catch (err: any) { Logger.error(`[DB] setSpreadTargetStatus: ${err.message}`); }
+    }
+
+    /** claimed → pending (all senders, or just zaloId) and drops the matching still-pending child contact. Returns rows released. */
+    public releaseSpreadClaims(spreadId: number, zaloId?: string): number {
+        if (!this.initialized) return 0;
+        try {
+            return this.transaction(() => {
+                const where = zaloId ? `spread_id=? AND status='claimed' AND claimed_by=?` : `spread_id=? AND status='claimed'`;
+                const params = zaloId ? [spreadId, zaloId] : [spreadId];
+                const rows = this.query<any>(`SELECT id, claimed_by, claimed_uid FROM crm_spread_targets WHERE ${where}`, params);
+                for (const r of rows) {
+                    if (r.claimed_uid) {
+                        this.run(
+                            `DELETE FROM crm_campaign_contacts WHERE status='pending' AND contact_id=? AND owner_zalo_id=? AND campaign_id IN (SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?)`,
+                            [r.claimed_uid, r.claimed_by, spreadId, r.claimed_by],
+                        );
+                    }
+                    this.run(`UPDATE crm_spread_targets SET status='pending', claimed_by='', claimed_uid='', claimed_at=0 WHERE id=?`, [r.id]);
+                }
+                return rows.length;
+            });
+        } catch (err: any) { Logger.error(`[DB] releaseSpreadClaims: ${err.message}`); return 0; }
+    }
+
+    public getSpreadTargetByChildContact(campaignId: number, contactId: string): SpreadTarget | null {
+        if (!this.initialized) return null;
+        try {
+            return this.queryOne<SpreadTarget>(
+                `SELECT t.* FROM crm_spread_targets t JOIN crm_campaigns c ON c.spread_id=t.spread_id AND c.owner_zalo_id=t.claimed_by
+                 WHERE c.id=? AND t.claimed_uid=? ORDER BY t.id DESC LIMIT 1`,
+                [campaignId, contactId],
+            ) || null;
+        } catch (err: any) { Logger.error(`[DB] getSpreadTargetByChildContact: ${err.message}`); return null; }
+    }
+
+    public getSpreadCounts(spreadId: number): Record<SpreadTargetStatus, number> {
+        const counts: Record<SpreadTargetStatus, number> = { pending: 0, claimed: 0, sent: 0, failed: 0, skipped: 0, opted_out: 0 };
+        if (!this.initialized) return counts;
+        try {
+            for (const r of this.query<any>(`SELECT status, COUNT(*) AS n FROM crm_spread_targets WHERE spread_id=? GROUP BY status`, [spreadId])) {
+                if (r.status in counts) counts[r.status as SpreadTargetStatus] = Number(r.n) || 0;
+            }
+        } catch (err: any) { Logger.error(`[DB] getSpreadCounts: ${err.message}`); }
+        return counts;
+    }
+
+    public getActiveSpreadChild(zaloId: string): { campaignId: number; spreadId: number } | null {
+        if (!this.initialized) return null;
+        try {
+            const r = this.queryOne<any>(
+                `SELECT c.id, c.spread_id FROM crm_campaigns c JOIN crm_spread_campaigns s ON s.id=c.spread_id
+                 WHERE c.owner_zalo_id=? AND c.status='active' AND s.status='active' ORDER BY c.id LIMIT 1`,
+                [zaloId],
+            );
+            return r ? { campaignId: r.id, spreadId: r.spread_id } : null;
+        } catch (err: any) { Logger.error(`[DB] getActiveSpreadChild: ${err.message}`); return null; }
+    }
+
+    public getSpreadCampaigns(): SpreadCampaign[] {
+        if (!this.initialized) return [];
+        try {
+            return this.query<any>(`SELECT * FROM crm_spread_campaigns ORDER BY id DESC`).map(r => this.mapSpreadCampaign(r));
+        } catch (err: any) { Logger.error(`[DB] getSpreadCampaigns: ${err.message}`); return []; }
+    }
+
+    public getSpreadCampaign(id: number): SpreadCampaign | null {
+        if (!this.initialized) return null;
+        try {
+            const r = this.queryOne<any>(`SELECT * FROM crm_spread_campaigns WHERE id=?`, [id]);
+            return r ? this.mapSpreadCampaign(r) : null;
+        } catch (err: any) { Logger.error(`[DB] getSpreadCampaign: ${err.message}`); return null; }
+    }
+
+    /** Sets the spread status and mirrors it onto its child campaigns ('done' is what finished ordinary campaigns use). */
+    public setSpreadStatus(id: number, s: SpreadCampaign['status']): void {
+        if (!this.initialized) return;
+        try {
+            this.transaction(() => {
+                this.run(`UPDATE crm_spread_campaigns SET status=? WHERE id=?`, [s, id]);
+                this.run(`UPDATE crm_campaigns SET status=?, updated_at=? WHERE spread_id=?`, [s, Date.now(), id]);
+            });
+        } catch (err: any) { Logger.error(`[DB] setSpreadStatus: ${err.message}`); }
+    }
+
+    public getSentSpreadTargetsForSender(zaloId: string): Array<{ id: number; global_id: string; claimedUid: string; sentAt: number; status: string }> {
+        if (!this.initialized) return [];
+        try {
+            return this.query<any>(
+                `SELECT id, global_id, claimed_uid, sent_at, status FROM crm_spread_targets WHERE claimed_by=? AND status='sent'`,
+                [zaloId],
+            ).map(r => ({ id: r.id, global_id: r.global_id, claimedUid: r.claimed_uid, sentAt: r.sent_at, status: r.status }));
+        } catch (err: any) { Logger.error(`[DB] getSentSpreadTargetsForSender: ${err.message}`); return []; }
+    }
+
+    /** Records an opt-out and closes the person's pending/sent targets as 'opted_out'. */
+    public addOptOut(globalId: string, viaZaloId: string, text: string): void {
+        if (!this.initialized) return;
+        try {
+            this.transaction(() => {
+                this.run(`INSERT OR REPLACE INTO crm_opt_outs (global_id, via_zalo_id, text, created_at) VALUES (?,?,?,?)`, [globalId, viaZaloId, text, Date.now()]);
+                this.run(`UPDATE crm_spread_targets SET status='opted_out' WHERE global_id=? AND status IN ('pending','sent')`, [globalId]);
+            });
+        } catch (err: any) { Logger.error(`[DB] addOptOut: ${err.message}`); }
+    }
+
+    public removeOptOut(globalId: string): void {
+        if (!this.initialized) return;
+        try { this.run(`DELETE FROM crm_opt_outs WHERE global_id=?`, [globalId]); }
+        catch (err: any) { Logger.error(`[DB] removeOptOut: ${err.message}`); }
+    }
+
+    public getStaleClaims(now: number): Array<{ id: number; claimed_at: number; hasOpenChildContact: boolean }> {
+        if (!this.initialized) return [];
+        try {
+            return this.query<any>(
+                `SELECT t.id, t.claimed_at, EXISTS(
+                    SELECT 1 FROM crm_campaign_contacts cc JOIN crm_campaigns c ON c.id=cc.campaign_id
+                    WHERE c.spread_id=t.spread_id AND cc.owner_zalo_id=t.claimed_by AND cc.contact_id=t.claimed_uid AND cc.status IN ('pending','sending')
+                 ) AS open_child
+                 FROM crm_spread_targets t WHERE t.status='claimed' AND t.claimed_at<=?`,
+                [now],
+            ).map(r => ({ id: r.id, claimed_at: r.claimed_at, hasOpenChildContact: !!r.open_child }));
+        } catch (err: any) { Logger.error(`[DB] getStaleClaims: ${err.message}`); return []; }
+    }
+    // ─── End spread campaigns ───────────────────────────────────────────────────
 
     /** Get the next item to send for this account */
     public getNextPendingCampaignContact(ownerZaloId: string): CRMCampaignContact | null {
