@@ -101,7 +101,20 @@ export default function AudienceListsPanel() {
   };
 
   const accountName = (id: string) => accounts.find(a => a.zalo_id === id)?.full_name || id;
-  const canBuild = !!sourceId && groupIds.length > 0 && !!name.trim() && !building;
+  // Suggested name from what is chosen: "<group or N nhóm> · <account> · dd/mm" — used when the field is left empty.
+  const suggestedName = (() => {
+    if (!sourceId || groupIds.length === 0) return '';
+    const groupPart = groupIds.length === groups.length && groups.length > 1
+      ? tr('Tất cả nhóm')
+      : groupIds.length === 1
+        ? (groups.find(g => g.contact_id === groupIds[0])?.display_name || groupIds[0])
+        : trx('{{count}} nhóm', { count: groupIds.length });
+    const d = new Date();
+    const date = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return `${groupPart} · ${accountName(sourceId)} · ${date}`;
+  })();
+  const listName = name.trim() || suggestedName;
+  const canBuild = !!sourceId && groupIds.length > 0 && !!listName && !building;
   const pct = progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
 
   return (
@@ -115,7 +128,7 @@ export default function AudienceListsPanel() {
             </Select>
           </FormField>
           <FormField label={tr('Tên danh sách')}>
-            <Input value={name} onChange={e => setName(e.target.value)} placeholder={tr('Nhập tên danh sách...')} />
+            <Input value={name} onChange={e => setName(e.target.value)} placeholder={suggestedName || tr('Đặt tên để dễ nhận ra, ví dụ: Nhóm Shopee')} />
           </FormField>
         </div>
         <FormField label={tr('Nhóm')}>
@@ -127,7 +140,6 @@ export default function AudienceListsPanel() {
             allLabel={tr('Tất cả nhóm')}
           />
         </FormField>
-        <Checkbox checked={excludeAdmins} onCheckedChange={setExcludeAdmins} label={tr('Bỏ admin/chủ nhóm')} />
         {building && progress && (
           <div className="space-y-1">
             <div className="h-1.5 overflow-hidden rounded-full bg-muted">
@@ -136,10 +148,13 @@ export default function AudienceListsPanel() {
             <p className="text-11 tabular-nums text-muted-foreground">{progress.done}/{progress.total}</p>
           </div>
         )}
-        <Button size="sm" loading={building} disabled={!canBuild}
-          onClick={() => run({ sourceZaloId: sourceId, groupIds, name: name.trim(), excludeAdmins })}>
-          {tr('Tạo danh sách')}
-        </Button>
+        <div className="flex items-center justify-between gap-3">
+          <Checkbox checked={excludeAdmins} onCheckedChange={setExcludeAdmins} label={tr('Bỏ admin/chủ nhóm')} />
+          <Button size="sm" loading={building} disabled={!canBuild}
+            onClick={() => run({ sourceZaloId: sourceId, groupIds, name: listName, excludeAdmins })}>
+            {tr('Tạo danh sách')}
+          </Button>
+        </div>
       </div>
 
       <div className="rounded-xl border border-border bg-card shadow-card">
