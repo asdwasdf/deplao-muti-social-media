@@ -9240,6 +9240,36 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] releaseSpreadClaims: ${err.message}`); return 0; }
     }
 
+    /**
+     * claimed → pending for one target, only while it is still claimed (by zaloId when given) and its child contact is not
+     * mid-send; drops the matching still-pending child contact. Same rule as releaseSpreadClaims. Returns true when released.
+     */
+    public releaseSpreadTarget(targetId: number, zaloId?: string): boolean {
+        if (!this.initialized) return false;
+        try {
+            return this.transaction(() => {
+                const owner = zaloId ? ` AND t.claimed_by=?` : '';
+                const r = this.queryOne<any>(
+                    `SELECT t.id, t.spread_id, t.claimed_by, t.claimed_uid FROM crm_spread_targets t WHERE t.id=? AND t.status='claimed'${owner}
+                     AND NOT EXISTS (SELECT 1 FROM crm_campaign_contacts cc JOIN crm_campaigns c ON c.id=cc.campaign_id
+                        WHERE c.spread_id=t.spread_id AND cc.owner_zalo_id=t.claimed_by AND cc.contact_id=t.claimed_uid AND cc.status='sending')`,
+                    zaloId ? [targetId, zaloId] : [targetId],
+                );
+                if (!r) return false;
+                if (r.claimed_uid) {
+                    this.run(
+                        `DELETE FROM crm_campaign_contacts WHERE status='pending' AND contact_id=? AND owner_zalo_id=? AND campaign_id IN (SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?)`,
+                        [r.claimed_uid, r.claimed_by, r.spread_id, r.claimed_by],
+                    );
+                }
+                return this.runChanges(
+                    `UPDATE crm_spread_targets SET status='pending', claimed_by='', claimed_uid='', claimed_at=0 WHERE id=? AND status='claimed'`,
+                    [r.id],
+                ) === 1;
+            });
+        } catch (err: any) { Logger.error(`[DB] releaseSpreadTarget: ${err.message}`); return false; }
+    }
+
     public getSpreadTargetByChildContact(campaignId: number, contactId: string): SpreadTarget | null {
         if (!this.initialized) return null;
         try {
