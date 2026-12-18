@@ -22,10 +22,43 @@ export function isStaleClaim(claimedAt: number, now: number, hasOpenChildContact
   return !hasOpenChildContact && now - claimedAt > DAY_MS;
 }
 
-export type ClaimInput = { childActive: boolean; childHasOpen: boolean; dailySent: number; dailyLimit: number; connected: boolean };
+/**
+ * Consecutive failed strangers after which a spread child auto-stops (and hands its claims back to the pool). A restricted
+ * sender otherwise fails every claim and burns the shared list.
+ */
+export const SPREAD_CHILD_STOP_AFTER_FAILURES = 5;
+
+/**
+ * `dailyAttempts` = today's finished send attempts (sent + failed) of the account across ALL its spread children, so a
+ * blocked sender cannot burn more of the list per day than a healthy one.
+ */
+export type ClaimInput = { childActive: boolean; childHasOpen: boolean; dailyAttempts: number; dailyLimit: number; connected: boolean };
 
 export function shouldClaim(i: ClaimInput): boolean {
-  return i.childActive && !i.childHasOpen && i.dailySent < i.dailyLimit && i.connected;
+  return i.childActive && !i.childHasOpen && i.dailyAttempts < i.dailyLimit && i.connected;
+}
+
+/** Stored daily_send_limit → claim cap; 0 / unset means "no limit", as for ordinary campaigns. */
+export function spreadDailyCap(limit: unknown): number {
+  const n = Number(limit) || 0;
+  return n > 0 ? n : Number.POSITIVE_INFINITY;
+}
+
+/** Midnight (machine time) of the day containing `now`. */
+export function startOfLocalDay(now: number): number {
+  const d = new Date(now);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+/**
+ * True for text that looks like the JSON multi-block content of ordinary campaigns (several messages / random pick). A spread
+ * sends one plain message to everybody: content variation is out of scope by design.
+ */
+export function looksLikeJsonBlocks(text: unknown): boolean {
+  const t = String(text ?? '').trim();
+  if (!t || (t[0] !== '[' && t[0] !== '{')) return false;
+  try { JSON.parse(t); return true; } catch { return false; }
 }
 
 export function planClaim(resolvedUid: string | null | undefined):

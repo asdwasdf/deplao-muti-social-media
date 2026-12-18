@@ -4,6 +4,8 @@ import CRMQueueService from '../../../src/services/crm/CRMQueueService';
 import EventBroadcaster from '../../../src/services/event/EventBroadcaster';
 import { AudienceListService } from '../../../src/services/crm/spread/AudienceListService';
 import { tr } from '../../../src/shared/i18n';
+import { looksLikeJsonBlocks } from '../../../src/shared/crm/spread/spreadRules';
+import { channelSupports, isKnownChannel, normalizeChannel } from '../../../src/configs/channels/channelConfig';
 
 // Same defaults as the ordinary campaign create modal
 const DEFAULT_DELAY_MIN = 110;
@@ -15,6 +17,14 @@ const fail = (e: any) => ({ success: false, error: e?.message || String(e) });
 
 function startQueues(owners: string[]): void {
     for (const o of new Set(owners)) CRMQueueService.getInstance().startForAccount(o);
+}
+
+/** A known account of a channel that supports spread campaigns (no channel stored = legacy Zalo). */
+function isSpreadSenderAccount(db: DatabaseService, zaloId: string): boolean {
+    const a: any = db.getAccounts().find(x => String(x.zalo_id) === zaloId);
+    if (!a) return false;
+    if (a.channel && !isKnownChannel(a.channel)) return false;
+    return channelSupports(normalizeChannel(a.channel), 'supportsSpreadCampaigns');
 }
 
 export function registerSpreadIpc(): void {
@@ -50,6 +60,8 @@ export function registerSpreadIpc(): void {
             const list = db.getAudienceLists().find(l => l.id === Number(campaign?.list_id));
             if (!list || db.getAudienceMembers(list.id).length === 0) return { success: false, error: tr('Danh sách đối tượng không tồn tại hoặc không có thành viên') };
             if (!String(campaign?.template_message ?? '').trim()) return { success: false, error: tr('Nội dung tin nhắn không được để trống') };
+            // One plain message for everybody: no multi-block / random content (content variation is out of scope by design)
+            if (looksLikeJsonBlocks(campaign?.template_message)) return { success: false, error: tr('Chiến dịch rải chỉ gửi một nội dung tin nhắn dạng chữ') };
             const dailyLimit = campaign?.daily_limit == null ? DEFAULT_DAILY_LIMIT : Number(campaign.daily_limit);
             if (!(dailyLimit >= 1)) return { success: false, error: tr('Giới hạn mỗi ngày phải từ 1 trở lên') };
             const delayMin = Number(campaign?.delay_min) || DEFAULT_DELAY_MIN;
@@ -86,7 +98,8 @@ export function registerSpreadIpc(): void {
             const senders = db.getSpreadChildren(id).map(c => ({
                 zaloId: c.owner_zalo_id,
                 campaignId: c.id,
-                sentToday: db.getDailySentCountForCampaign(c.id),
+                // Same count the claim cap uses: today's attempts (sent + failed) of the account across its spread children
+                sentToday: db.getTodaySpreadAttemptsForAccount(c.owner_zalo_id),
                 dailyLimit: c.daily_send_limit,
                 status: c.status,
                 autoStopReason: c.auto_stop_reason,
@@ -112,11 +125,21 @@ export function registerSpreadIpc(): void {
     ipcMain.handle('spread:addSender', async (_e, { id, zaloId }: { id: number; zaloId: string }) => {
         try {
             const db = DatabaseService.getInstance();
-            if (!db.getSpreadCampaign(id)) return { success: false, error: tr('Không tìm thấy chiến dịch') };
-            const campaignId = db.addSpreadChild(id, zaloId);
+            const spread = db.getSpreadCampaign(id);
+            if (!spread) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            if (spread.status === 'done') return { success: false, error: tr('Chiến dịch đã kết thúc') };
+            const sender = String(zaloId || '');
+            if (!isSpreadSenderAccount(db, sender)) return { success: false, error: tr('Không tìm thấy tài khoản Zalo') };
+            const children = db.getSpreadChildren(id).filter(c => c.owner_zalo_id === sender);
+            // A removed sender (only 'done' children) stays out, as in the UI
+            if (children.length && children.every(c => c.status === 'done')) return { success: false, error: tr('Tài khoản này đã bị gỡ khỏi chiến dịch') };
+            // Paused spread: the new / re-opened child waits paused and its queue is not started
+            const paused = spread.status === 'paused';
+            const campaignId = db.addSpreadChild(id, sender, paused ? 'paused' : 'active');
             if (!campaignId) return { success: false, error: tr('Không thêm được tài khoản gửi') };
             db.save();
-            startQueues([zaloId]);
+            if (!paused) startQueues([sender]);
+            EventBroadcaster.emit('crm:campaignChanged', { action: 'status', spreadId: id, status: spread.status });
             return { success: true, data: { campaignId } };
         } catch (e: any) { return fail(e); }
     });
@@ -124,6 +147,16 @@ export function registerSpreadIpc(): void {
     ipcMain.handle('spread:removeSender', async (_e, { id, zaloId }: { id: number; zaloId: string }) => {
         try {
             const db = DatabaseService.getInstance();
+            const spread = db.getSpreadCampaign(id);
+            if (!spread) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            if (spread.status === 'done') return { success: false, error: tr('Chiến dịch đã kết thúc') };
+            const open = db.getSpreadChildren(id).filter(c => c.status !== 'done');
+            if (!open.some(c => c.owner_zalo_id === zaloId)) {
+                // Already out: just make sure none of its claims linger
+                if (db.releaseSpreadClaims(id, zaloId)) db.save();
+                return { success: true };
+            }
+            if (!open.some(c => c.owner_zalo_id !== zaloId)) return { success: false, error: tr('Chiến dịch phải còn ít nhất 1 tài khoản gửi') };
             db.closeSpreadChild(id, zaloId);
             db.releaseSpreadClaims(id, zaloId);
             db.save();

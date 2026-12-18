@@ -173,6 +173,8 @@ export function registerCRMIpc(): void {
             // deleteCRMCampaign deletes contacts by campaignId before deleting the campaign by owner → check the owner first
             const existing = DatabaseService.getInstance().getCRMCampaign(campaignId);
             if (!existing || existing.owner_zalo_id !== zaloId) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            // A spread child is managed from its spread (deleting it would orphan its claims and send history)
+            if ((existing as any).spread_id) return { success: false, error: tr('Chiến dịch này thuộc chiến dịch rải, hãy quản lý ở mục Chiến dịch rải') };
             DatabaseService.getInstance().deleteCRMCampaign(campaignId, zaloId);
             DatabaseService.getInstance().save();
             EventBroadcaster.emit('crm:campaignChanged', { action: 'delete', ownerZaloId: zaloId, campaignId });
@@ -187,6 +189,10 @@ export function registerCRMIpc(): void {
             if (isEmployeeMode()) {
                 const { zaloId, campaignId, includeContacts, newName, contactIds, targetZaloIds } = params || ({} as CampaignCloneParams);
                 return await proxyToBossWithResult('crm:cloneCampaign', { zaloId, campaignId, includeContacts, newName, contactIds, targetZaloIds });
+            }
+            // A spread child has no recipients of its own: a copy would be an empty campaign that looks like part of the spread
+            if (DatabaseService.getInstance().getCampaignSpreadId(Number(params?.campaignId))) {
+                return { success: false, error: tr('Chiến dịch này thuộc chiến dịch rải, không nhân bản được') };
             }
             return cloneCampaignToAccounts(params);
         } catch (e: any) { return { success: false, error: e.message }; }

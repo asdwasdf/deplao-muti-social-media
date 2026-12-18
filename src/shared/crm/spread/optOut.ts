@@ -22,10 +22,14 @@ export function isOptOutReply(text: string): boolean {
   return EXACT.has(n) || n.startsWith('khong muon');
 }
 
-/** Appends the opt-out line (after a blank line) when enabled and not already the template's ending. */
-export function withOptOutLine(template: string, enabled: boolean, line: string = DEFAULT_OPT_OUT_LINE): string {
+/**
+ * Appends the opt-out line (after a blank line) when enabled and not already the template's ending. An empty / blank line
+ * falls back to DEFAULT_OPT_OUT_LINE: an enabled opt-out must never silently add nothing.
+ */
+export function withOptOutLine(template: string, enabled: boolean, line?: string | null): string {
   if (!enabled) return template;
-  if (template.endsWith(line)) return template;
+  if (!String(line ?? '').trim()) line = DEFAULT_OPT_OUT_LINE;
+  if (template.endsWith(line as string)) return template;
   return `${template}\n\n${line}`;
 }
 

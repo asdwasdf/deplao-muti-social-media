@@ -24,6 +24,13 @@ describe('spread opt-out', () => {
     expect(withOptOutLine('Chào', true, 'Nhắn stop nhé')).toBe('Chào\n\nNhắn stop nhé');
   });
 
+  it('falls back to the default line when the opt-out line is empty', () => {
+    expect(withOptOutLine('Chào', true, '')).toBe(`Chào\n\n${DEFAULT_OPT_OUT_LINE}`);
+    expect(withOptOutLine('Chào', true, '   ')).toBe(`Chào\n\n${DEFAULT_OPT_OUT_LINE}`);
+    expect(withOptOutLine('Chào', true, null)).toBe(`Chào\n\n${DEFAULT_OPT_OUT_LINE}`);
+    expect(withOptOutLine('Chào', false, '')).toBe('Chào');
+  });
+
   it('matches opt-out only from spread targets after send', () => {
     const t = [{ claimedUid: 'u1', sentAt: 1000, status: 'sent' }];
     expect(matchOptOut({ isSelf: false, uidFrom: 'u1', ts: 2000, text: 'không' }, t)).toBe(true);

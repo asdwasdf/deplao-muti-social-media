@@ -1791,13 +1791,23 @@ app.whenReady().then(async () => {
   }, 3700);
   // Initialize Workflow Engine after a short delay to ensure DB is ready
   setTimeout(() => WorkflowEngineService.getInstance().initialize(), 2000);
-  // Spread campaigns: watch opt-out replies, hand stale claims back to the pool now and every hour
+  // Spread campaigns: watch opt-out replies, hand stale claims back to the pool now and every hour.
+  // A spread send left in 'sending' (app quit / crashed mid-send) is closed as failed, never resent: at startup (before the
+  // queues resume at 3 s) whatever its age, then hourly once it is 30 min old and its queue is not mid-send right now.
+  const recoverSpreadSends = (olderThanMs: number) => {
+    try {
+      const n = DatabaseService.getInstance().recoverInterruptedSpreadSends(olderThanMs, CRMQueueService.getInstance().getBusyAccounts());
+      if (n) { DatabaseService.getInstance().save(); console.warn(`[main] Spread: closed ${n} interrupted send(s) as failed`); }
+    } catch (err: any) { console.error('[main] Spread recoverInterruptedSpreadSends error:', err.message); }
+  };
   setTimeout(() => {
     try {
       const SpreadClaimService = require('../src/services/crm/spread/SpreadClaimService').default;
       SpreadClaimService.getInstance().hookEvents();
+      recoverSpreadSends(0);
       SpreadClaimService.getInstance().releaseStale();
       setInterval(() => {
+        recoverSpreadSends(30 * 60 * 1000);
         try { SpreadClaimService.getInstance().releaseStale(); }
         catch (err: any) { console.error('[main] Spread releaseStale error:', err.message); }
       }, 60 * 60 * 1000).unref?.();

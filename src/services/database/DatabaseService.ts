@@ -7,7 +7,7 @@ import { FB_POLL_MSG_TYPE } from '../../shared/facebook/facebookSpecialMessages'
 import BetterSqlite3 from 'better-sqlite3';
 import type { Account, Message, Contact, CRMNote, CRMCampaign, CRMCampaignContact, CRMSendLog, CRMCampaignStatus, CRMContactStatus } from '../../models';
 import type { AudienceList, AudienceMember, SpreadCampaign, SpreadTarget } from '../../models/spread';
-import { shuffleIds, type SpreadTargetStatus } from '../../shared/crm/spread/spreadRules';
+import { shuffleIds, SPREAD_CHILD_STOP_AFTER_FAILURES, startOfLocalDay, type SpreadTargetStatus } from '../../shared/crm/spread/spreadRules';
 import { withOptOutLine } from '../../shared/crm/spread/optOut';
 import type { TelegramPeer } from '../../models/telegram/telegram';
 import { CHANNEL } from '../../ui/lib/channels/channelHelper';
@@ -1478,6 +1478,11 @@ class DatabaseService {
 
         // Multi-account spread campaigns: audience lists, spreads, per-person targets and opt-outs. global_id = zca-js encryptGlobalID token.
         try { this.exec(`ALTER TABLE crm_campaigns ADD COLUMN spread_id INTEGER DEFAULT NULL`); } catch {}
+        // Spread children made before they auto-stopped: a restricted sender would fail every claim and burn the shared list
+        try {
+            this.exec(`UPDATE crm_campaigns SET stop_after_failures=${SPREAD_CHILD_STOP_AFTER_FAILURES}, stop_strangers_only=1
+                       WHERE spread_id IS NOT NULL AND stop_after_failures=0`);
+        } catch {}
         this.exec(`
             CREATE TABLE IF NOT EXISTS crm_audience_lists (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -9146,11 +9151,12 @@ class DatabaseService {
 
                 const message = withOptOutLine(c.template_message, c.opt_out_enabled, c.opt_out_line);
                 const delayMid = Math.round((c.delay_min + c.delay_max) / 2);
+                // Children auto-stop after a few failed strangers (stop_strangers_only: a friend's send neither counts nor resets)
                 for (const sender of senderZaloIds) {
                     this.runInsert(
-                        `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, spread_id, created_at, updated_at)
-                         VALUES (?, 'zalo', ?, ?, 'message', 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
-                        [sender, c.name, message, delayMid, c.delay_min, c.delay_max, c.daily_limit, c.daily_start_time, spreadId, now, now],
+                        `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, stop_after_failures, stop_strangers_only, spread_id, created_at, updated_at)
+                         VALUES (?, 'zalo', ?, ?, 'message', 'active', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+                        [sender, c.name, message, delayMid, c.delay_min, c.delay_max, c.daily_limit, c.daily_start_time, SPREAD_CHILD_STOP_AFTER_FAILURES, spreadId, now, now],
                     );
                 }
                 return spreadId;
@@ -9158,41 +9164,69 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] createSpreadCampaign: ${err.message}`); return 0; }
     }
 
-    /** Atomically claims the next pending, non-opted-out target for this sender; null when none is left. */
+    /**
+     * Atomically claims the next pending target for this sender; null when none is left. In the same transaction, a pending
+     * target of an opted-out person is closed as 'opted_out', and (spread.skip_already_sent) one that is 'sent' or 'claimed'
+     * in ANOTHER spread is closed as 'skipped', instead of being claimed.
+     */
     public claimNextSpreadTarget(spreadId: number, zaloId: string, now: number): SpreadTarget | null {
         if (!this.initialized) return null;
+        // Bounded per call: a long run of overlaps is worked through over the next ticks
+        const MAX_SCAN = 500;
         try {
             return this.transaction(() => {
-                const next = this.queryOne<any>(
-                    `SELECT id FROM crm_spread_targets WHERE spread_id=? AND status='pending' AND global_id NOT IN (SELECT global_id FROM crm_opt_outs) ORDER BY id LIMIT 1`,
-                    [spreadId],
-                );
-                if (!next) return null;
-                const changed = this.runChanges(
-                    `UPDATE crm_spread_targets SET status='claimed', claimed_by=?, claimed_at=? WHERE id=? AND status='pending'`,
-                    [zaloId, now, next.id],
-                );
-                return changed ? this.queryOne<SpreadTarget>(`SELECT * FROM crm_spread_targets WHERE id=?`, [next.id]) || null : null;
+                const spread = this.queryOne<any>(`SELECT skip_already_sent FROM crm_spread_campaigns WHERE id=?`, [spreadId]);
+                if (!spread) return null;
+                const skipOverlap = !!spread.skip_already_sent;
+                for (let i = 0; i < MAX_SCAN; i++) {
+                    const next = this.queryOne<any>(
+                        `SELECT t.id,
+                            EXISTS(SELECT 1 FROM crm_opt_outs o WHERE o.global_id=t.global_id) AS opted_out,
+                            EXISTS(SELECT 1 FROM crm_spread_targets x WHERE x.global_id=t.global_id AND x.spread_id<>t.spread_id AND x.status IN ('sent','claimed')) AS elsewhere
+                         FROM crm_spread_targets t WHERE t.spread_id=? AND t.status='pending' ORDER BY t.id LIMIT 1`,
+                        [spreadId],
+                    );
+                    if (!next) return null;
+                    if (next.opted_out) {
+                        this.run(`UPDATE crm_spread_targets SET status='opted_out' WHERE id=? AND status='pending'`, [next.id]);
+                        continue;
+                    }
+                    if (skipOverlap && next.elsewhere) {
+                        this.run(`UPDATE crm_spread_targets SET status='skipped', error=? WHERE id=? AND status='pending'`, ['đã được nhắn ở chiến dịch rải khác', next.id]);
+                        continue;
+                    }
+                    const changed = this.runChanges(
+                        `UPDATE crm_spread_targets SET status='claimed', claimed_by=?, claimed_at=? WHERE id=? AND status='pending'`,
+                        [zaloId, now, next.id],
+                    );
+                    return changed ? this.queryOne<SpreadTarget>(`SELECT * FROM crm_spread_targets WHERE id=?`, [next.id]) || null : null;
+                }
+                return null;
             });
         } catch (err: any) { Logger.error(`[DB] claimNextSpreadTarget: ${err.message}`); return null; }
     }
 
     /**
      * Stores the resolved per-account uid and queues the pending child contact. Guarded: only applies while the target is still
-     * claimed by `zaloId` and unresolved (a slow async decrypt must not write into a re-claimed target). Returns true when applied.
+     * claimed by `zaloId` and unresolved (a slow async decrypt must not write into a re-claimed target), and only into this
+     * account's ACTIVE child of the target's spread (`campaignId` when given). Returns true when applied, false otherwise
+     * (nothing written).
      */
-    public setSpreadTargetResolved(targetId: number, zaloId: string, uid: string): boolean {
+    public setSpreadTargetResolved(targetId: number, zaloId: string, uid: string, campaignId?: number): boolean {
         if (!this.initialized) return false;
         try {
             return this.transaction(() => {
+                const t = this.queryOne<any>(`SELECT spread_id, display_name FROM crm_spread_targets WHERE id=?`, [targetId]);
+                if (!t) return false;
+                const child = campaignId
+                    ? this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE id=? AND spread_id=? AND owner_zalo_id=? AND status='active'`, [campaignId, t.spread_id, zaloId])
+                    : this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=? AND status='active' ORDER BY id LIMIT 1`, [t.spread_id, zaloId]);
+                if (!child) return false;
                 const changed = this.runChanges(
                     `UPDATE crm_spread_targets SET claimed_uid=? WHERE id=? AND status='claimed' AND claimed_by=? AND claimed_uid=''`,
                     [uid, targetId, zaloId],
                 );
                 if (changed !== 1) return false;
-                const t = this.queryOne<any>(`SELECT spread_id, display_name FROM crm_spread_targets WHERE id=?`, [targetId]);
-                const child = t && this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?`, [t.spread_id, zaloId]);
-                if (!child) throw new Error('no child campaign');
                 this.run(
                     `INSERT OR IGNORE INTO crm_campaign_contacts (campaign_id, owner_zalo_id, contact_id, display_name, avatar, phone, status, sent_at, retry_count, error) VALUES (?,?,?,?,'','','pending',0,0,'')`,
                     [child.id, zaloId, uid, t.display_name || ''],
@@ -9202,11 +9236,12 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] setSpreadTargetResolved: ${err.message}`); return false; }
     }
 
+    /** sent_at is stamped for 'sent' AND 'failed': it is the attempt time the per-account daily cap counts. */
     public setSpreadTargetStatus(targetId: number, status: SpreadTargetStatus, error?: string): void {
         if (!this.initialized) return;
         try {
             this.run(
-                `UPDATE crm_spread_targets SET status=?, error=?, sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END WHERE id=?`,
+                `UPDATE crm_spread_targets SET status=?, error=?, sent_at=CASE WHEN ? IN ('sent','failed') THEN ? ELSE sent_at END WHERE id=?`,
                 [status, error || '', status, Date.now(), targetId],
             );
         } catch (err: any) { Logger.error(`[DB] setSpreadTargetStatus: ${err.message}`); }
@@ -9334,7 +9369,7 @@ class DatabaseService {
      * Sets the spread status and applies it to the child campaigns:
      * 'paused' pauses only active children; 'done' closes every child; 'active' re-activates only children currently 'paused'
      * (auto-stopped ones included, their auto-stop fields cleared) and never a 'done' one (a removed sender stays out).
-     * Returns the owner zalo ids of the re-activated children.
+     * For 'active', returns the owner zalo ids of every non-done child (so all their queues start).
      */
     public setSpreadStatus(id: number, s: SpreadCampaign['status']): string[] {
         if (!this.initialized) return [];
@@ -9350,13 +9385,12 @@ class DatabaseService {
                     this.run(`UPDATE crm_campaigns SET status='done', updated_at=? WHERE spread_id=?`, [now, id]);
                     return [];
                 }
-                const owners = this.query<any>(`SELECT DISTINCT owner_zalo_id FROM crm_campaigns WHERE spread_id=? AND status='paused'`, [id]).map(r => String(r.owner_zalo_id));
                 this.run(
                     `UPDATE crm_campaigns SET status='active', consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=?
                      WHERE spread_id=? AND status='paused'`,
                     [now, id],
                 );
-                return owners;
+                return this.query<any>(`SELECT DISTINCT owner_zalo_id FROM crm_campaigns WHERE spread_id=? AND status<>'done'`, [id]).map(r => String(r.owner_zalo_id));
             });
         } catch (err: any) { Logger.error(`[DB] setSpreadStatus: ${err.message}`); return []; }
     }
@@ -9380,10 +9414,11 @@ class DatabaseService {
     }
 
     /**
-     * Adds a sender to a spread. A non-done child of that account is re-activated (auto-stop cleared); otherwise a new active
-     * child copies the template, limits and delays from an existing child. Returns the child campaign id (0 on failure).
+     * Adds a sender to a spread. A non-done child of that account is re-opened with `status` (auto-stop cleared); otherwise a
+     * new child with `status` copies the template, limits and delays from an existing child. `status` is 'paused' while the
+     * spread is paused. Returns the child campaign id (0 on failure).
      */
-    public addSpreadChild(spreadId: number, zaloId: string): number {
+    public addSpreadChild(spreadId: number, zaloId: string, status: 'active' | 'paused' = 'active'): number {
         if (!this.initialized) return 0;
         try {
             return this.transaction(() => {
@@ -9391,17 +9426,17 @@ class DatabaseService {
                 const mine = this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=? AND status<>'done' ORDER BY id LIMIT 1`, [spreadId, zaloId]);
                 if (mine) {
                     this.run(
-                        `UPDATE crm_campaigns SET status='active', consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=? WHERE id=?`,
-                        [now, mine.id],
+                        `UPDATE crm_campaigns SET status=?, consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=? WHERE id=?`,
+                        [status, now, mine.id],
                     );
                     return Number(mine.id);
                 }
                 const tpl = this.queryOne<any>(`SELECT * FROM crm_campaigns WHERE spread_id=? ORDER BY id LIMIT 1`, [spreadId]);
                 if (!tpl) throw new Error('spread has no child to copy from');
                 return this.runInsert(
-                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, spread_id, created_at, updated_at)
-                     VALUES (?, 'zalo', ?, ?, 'message', 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
-                    [zaloId, tpl.name, tpl.template_message, tpl.delay_seconds, tpl.delay_min_seconds, tpl.delay_max_seconds, tpl.daily_send_limit, tpl.daily_start_time, spreadId, now, now],
+                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, stop_after_failures, stop_strangers_only, spread_id, created_at, updated_at)
+                     VALUES (?, 'zalo', ?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+                    [zaloId, tpl.name, tpl.template_message, status, tpl.delay_seconds, tpl.delay_min_seconds, tpl.delay_max_seconds, tpl.daily_send_limit, tpl.daily_start_time, SPREAD_CHILD_STOP_AFTER_FAILURES, spreadId, now, now],
                 );
             });
         } catch (err: any) { Logger.error(`[DB] addSpreadChild: ${err.message}`); return 0; }
@@ -9425,13 +9460,31 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] getSentSpreadTargetsForSender: ${err.message}`); return []; }
     }
 
-    /** Records an opt-out and closes the person's pending/sent targets as 'opted_out'. */
+    /**
+     * Records an opt-out and closes the person's pending/sent targets as 'opted_out'. Their 'claimed' targets in other
+     * spreads are closed too (and the still-pending child contact dropped), except one whose child contact is mid-send.
+     */
     public addOptOut(globalId: string, viaZaloId: string, text: string): void {
         if (!this.initialized) return;
         try {
             this.transaction(() => {
                 this.run(`INSERT OR REPLACE INTO crm_opt_outs (global_id, via_zalo_id, text, created_at) VALUES (?,?,?,?)`, [globalId, viaZaloId, text, Date.now()]);
                 this.run(`UPDATE crm_spread_targets SET status='opted_out' WHERE global_id=? AND status IN ('pending','sent')`, [globalId]);
+                const claimed = this.query<any>(
+                    `SELECT t.id, t.spread_id, t.claimed_by, t.claimed_uid FROM crm_spread_targets t WHERE t.global_id=? AND t.status='claimed'
+                     AND NOT EXISTS (SELECT 1 FROM crm_campaign_contacts cc JOIN crm_campaigns c ON c.id=cc.campaign_id
+                        WHERE c.spread_id=t.spread_id AND cc.owner_zalo_id=t.claimed_by AND cc.contact_id=t.claimed_uid AND cc.status='sending')`,
+                    [globalId],
+                );
+                for (const r of claimed) {
+                    if (r.claimed_uid) {
+                        this.run(
+                            `DELETE FROM crm_campaign_contacts WHERE status='pending' AND contact_id=? AND owner_zalo_id=? AND campaign_id IN (SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=?)`,
+                            [r.claimed_uid, r.claimed_by, r.spread_id, r.claimed_by],
+                        );
+                    }
+                    this.run(`UPDATE crm_spread_targets SET status='opted_out' WHERE id=? AND status='claimed'`, [r.id]);
+                }
             });
         } catch (err: any) { Logger.error(`[DB] addOptOut: ${err.message}`); }
     }
@@ -9454,6 +9507,87 @@ class DatabaseService {
                 [now],
             ).map(r => ({ id: r.id, claimed_at: r.claimed_at, hasOpenChildContact: !!r.open_child }));
         } catch (err: any) { Logger.error(`[DB] getStaleClaims: ${err.message}`); return []; }
+    }
+
+    /**
+     * Today's finished send attempts (sent + failed, by attempt time) of this account across ALL its spread children. A sent
+     * target that was later opted out still counts. Used as the per-account daily cap of spread claims.
+     */
+    public getTodaySpreadAttemptsForAccount(zaloId: string, now: number = Date.now()): number {
+        if (!this.initialized) return 0;
+        try {
+            const r = this.queryOne<any>(
+                `SELECT COUNT(*) AS n FROM crm_spread_targets WHERE claimed_by=? AND status IN ('sent','failed','opted_out') AND sent_at>=?`,
+                [zaloId, startOfLocalDay(now)],
+            );
+            return Number(r?.n) || 0;
+        } catch (err: any) { Logger.error(`[DB] getTodaySpreadAttemptsForAccount: ${err.message}`); return 0; }
+    }
+
+    /**
+     * A spread child contact left in 'sending' (app quit or crashed mid-send) blocks its sender and the spread forever. Closes
+     * each such contact, claimed longer than `olderThanMs` ago, as 'failed' and its still-claimed target as 'failed' with the
+     * same error: it may have been delivered, so it is NEVER resent. Owners in `skipOwners` (queue mid-send right now) are left
+     * alone. Spread children only. Returns the number of contacts closed.
+     */
+    public recoverInterruptedSpreadSends(olderThanMs: number, skipOwners: string[] = []): number {
+        if (!this.initialized) return 0;
+        const ERROR = 'không rõ đã gửi chưa (app bị tắt giữa chừng)';
+        try {
+            return this.transaction(() => {
+                const now = Date.now();
+                const cutoff = now - Math.max(0, olderThanMs);
+                const skip = new Set(skipOwners.map(String));
+                const rows = this.query<any>(
+                    `SELECT cc.id AS cc_id, cc.owner_zalo_id, t.id AS t_id, t.status AS t_status, t.claimed_at
+                     FROM crm_campaign_contacts cc
+                     JOIN crm_campaigns c ON c.id=cc.campaign_id AND c.spread_id IS NOT NULL
+                     LEFT JOIN crm_spread_targets t ON t.spread_id=c.spread_id AND t.claimed_by=cc.owner_zalo_id AND t.claimed_uid=cc.contact_id
+                     WHERE cc.status='sending'`,
+                );
+                let n = 0;
+                for (const r of rows) {
+                    if (skip.has(String(r.owner_zalo_id))) continue;
+                    if (r.t_id != null && Number(r.claimed_at) > cutoff) continue;
+                    n += this.runChanges(`UPDATE crm_campaign_contacts SET status='failed', error=?, retry_count=retry_count+1 WHERE id=? AND status='sending'`, [ERROR, r.cc_id]);
+                    if (r.t_id != null && r.t_status === 'claimed') {
+                        this.run(`UPDATE crm_spread_targets SET status='failed', error=?, sent_at=? WHERE id=? AND status='claimed'`, [ERROR, now, r.t_id]);
+                    }
+                }
+                return n;
+            });
+        } catch (err: any) { Logger.error(`[DB] recoverInterruptedSpreadSends: ${err.message}`); return 0; }
+    }
+
+    /**
+     * Last check before a spread child contact is sent: when its target's person is in crm_opt_outs, the contact is closed
+     * as 'failed' (contacts have no 'skipped' status) and the target as 'opted_out'. Returns true when closed (do not send).
+     */
+    public closeOptedOutSpreadContact(campaignContactId: number, campaignId: number, contactId: string): boolean {
+        if (!this.initialized) return false;
+        try {
+            return this.transaction(() => {
+                const t = this.queryOne<any>(
+                    `SELECT t.id FROM crm_spread_targets t JOIN crm_campaigns c ON c.spread_id=t.spread_id AND c.owner_zalo_id=t.claimed_by
+                     WHERE c.id=? AND c.spread_id IS NOT NULL AND t.claimed_uid=? AND t.status='claimed'
+                       AND EXISTS (SELECT 1 FROM crm_opt_outs o WHERE o.global_id=t.global_id)
+                     ORDER BY t.id DESC LIMIT 1`,
+                    [campaignId, contactId],
+                );
+                if (!t) return false;
+                this.run(`UPDATE crm_campaign_contacts SET status='failed', error=? WHERE id=? AND status<>'sent'`, ['đã từ chối nhận tin', campaignContactId]);
+                this.run(`UPDATE crm_spread_targets SET status='opted_out' WHERE id=? AND status='claimed'`, [t.id]);
+                return true;
+            });
+        } catch (err: any) { Logger.error(`[DB] closeOptedOutSpreadContact: ${err.message}`); return false; }
+    }
+
+    /** Spread id of a child campaign, 0 for an ordinary campaign. */
+    public getCampaignSpreadId(campaignId: number): number {
+        if (!this.initialized) return 0;
+        try {
+            return Number(this.queryOne<any>(`SELECT spread_id FROM crm_campaigns WHERE id=?`, [campaignId])?.spread_id) || 0;
+        } catch (err: any) { Logger.error(`[DB] getCampaignSpreadId: ${err.message}`); return 0; }
     }
     // ─── End spread campaigns ───────────────────────────────────────────────────
 

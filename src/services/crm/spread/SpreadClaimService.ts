@@ -2,7 +2,7 @@ import ConnectionManager from '../../../utils/connection/ConnectionManager';
 import DatabaseService from '../../database/DatabaseService';
 import EventBroadcaster from '../../event/EventBroadcaster';
 import Logger from '../../../utils/Logger';
-import { isStaleClaim, planClaim, shouldClaim, shouldFinishSpread, type ClaimInput } from '../../../shared/crm/spread/spreadRules';
+import { isStaleClaim, planClaim, shouldClaim, shouldFinishSpread, spreadDailyCap, type ClaimInput } from '../../../shared/crm/spread/spreadRules';
 import { isOptOutReply, matchOptOut } from '../../../shared/crm/spread/optOut';
 
 const DECRYPT_TIMEOUT_MS = 15_000;
@@ -34,7 +34,10 @@ export class SpreadClaimService {
     return SpreadClaimService.instance;
   }
 
-  /** Claims and queues the next target for this sender when its child campaign is idle and under its daily limit. */
+  /**
+   * Claims and queues the next target for this sender when its child campaign is idle and the account's attempts today
+   * (sent + failed, across all its spread children) are under the child's daily limit.
+   */
   public async claimIfNeeded(zaloId: string): Promise<void> {
     if (!zaloId || this.inFlight.has(zaloId)) return;
     this.inFlight.add(zaloId);
@@ -46,13 +49,13 @@ export class SpreadClaimService {
       if (!child) return;
       const campaign = db.getCRMCampaign(child.campaignId);
       const api: any = ConnectionManager.getConnection(zaloId)?.api;
-      const limit = Number(campaign?.daily_send_limit) || 0;
       const input: ClaimInput = {
         childActive: campaign?.status === 'active',
         childHasOpen: db.getCampaignContacts(child.campaignId).some(c => c.status === 'pending' || c.status === 'sending'),
-        dailySent: db.getDailySentCountForCampaign(child.campaignId),
+        // Attempts, not just sends: a restricted sender that fails every send must not burn more of the list per day
+        dailyAttempts: db.getTodaySpreadAttemptsForAccount(zaloId),
         // 0 means "no limit", as for ordinary campaigns
-        dailyLimit: limit > 0 ? limit : Number.POSITIVE_INFINITY,
+        dailyLimit: spreadDailyCap(campaign?.daily_send_limit),
         connected: !!api,
       };
       if (!shouldClaim(input)) return;
@@ -68,9 +71,15 @@ export class SpreadClaimService {
       const plan = planClaim(raw != null && raw !== '' ? String(raw) : null);
 
       if (plan.status === 'claimed') {
-        // Guarded: inserts the pending child contact only if this sender still owns the unresolved claim.
-        resolved = db.setSpreadTargetResolved(target.id, zaloId, plan.uid);
-        if (!resolved) Logger.warn(`[SpreadClaim] ${zaloId}: target ${target.id} no longer claimed by this account, dropped`);
+        // Guarded: inserts the pending child contact only if this sender still owns the unresolved claim and the child is
+        // still active (it may have been paused / closed during the decrypt).
+        resolved = db.setSpreadTargetResolved(target.id, zaloId, plan.uid, child.campaignId);
+        if (!resolved) {
+          // Hand it back (a no-op unless this account still holds the unresolved claim) so it does not sit claimed for a day
+          db.releaseSpreadTarget(target.id, zaloId);
+          resolved = true;
+          Logger.warn(`[SpreadClaim] ${zaloId}: target ${target.id} not queued (claim lost or child no longer active)`);
+        }
       } else {
         // Guarded: a no-op when the target was released and re-claimed by another account during the decrypt.
         db.skipSpreadTarget(target.id, zaloId, plan.error);

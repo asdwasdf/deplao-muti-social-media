@@ -96,6 +96,11 @@ class CRMQueueService {
         });
     }
 
+    /** Accounts whose queue is inside a claim / send right now (a 'sending' contact of theirs may be genuinely in flight). */
+    public getBusyAccounts(): string[] {
+        return Array.from(this.isProcessing.entries()).filter(([, busy]) => busy).map(([id]) => id);
+    }
+
     /** Stop if no campaign is active any more */
     public checkAndStopIfIdle(zaloId: string): void {
         const db = DatabaseService.getInstance();
@@ -311,6 +316,14 @@ class CRMQueueService {
         const outcome = (failed: boolean, error?: string): StreakOutcome => ({
             failed, error, strangersOnly, counted: !strangersOnly || strangerTarget, fatal: failed ? fatalCode ?? undefined : undefined,
         });
+
+        // Spread child: last opt-out check before the send (the person may have opted out via another account since the claim)
+        if ((campaignData as any)?.spread_id && db.closeOptedOutSpreadContact(item.id!, item.campaign_id, item.contact_id)) {
+            db.save();
+            Logger.log(`[CRMQueue] Spread contact ${item.contact_id} of campaign ${item.campaign_id} opted out, not sent`);
+            this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', 'đã từ chối nhận tin');
+            return;
+        }
 
         // ── Start processing ──────────────────────────────────────────────
         // Set isProcessing outside the try, but reset it in finally

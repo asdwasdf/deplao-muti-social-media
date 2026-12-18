@@ -12,15 +12,31 @@ export interface AudienceProfile {
   role: number;
 }
 
+/**
+ * Role of a member from a getGroupInfo gridInfoMap entry: 1 for the creator and admins, 0 otherwise. Used when the group's
+ * members were never scanned, so "bỏ admin/chủ nhóm" still works.
+ */
+export function roleFromGroupInfo(uid: string, group: { creatorId?: unknown; adminIds?: unknown } | null | undefined): number {
+  if (!group || !uid) return 0;
+  if (group.creatorId != null && String(group.creatorId) === uid) return 1;
+  const admins = Array.isArray(group.adminIds) ? group.adminIds.map(String) : [];
+  return admins.includes(uid) ? 1 : 0;
+}
+
+/**
+ * opts.excludeGlobalIds: encryptGlobalID tokens of the user's own accounts. Uids are per viewer, so only the token can tell
+ * that a member is one of the user's own (sender) accounts.
+ */
 export function collectAudience(
   profiles: AudienceProfile[],
-  opts: { excludeUids: Set<string>; excludeAdmins: boolean },
+  opts: { excludeUids: Set<string>; excludeAdmins: boolean; excludeGlobalIds?: Set<string> },
 ): AudienceMember[] {
   const byGid = new Map<string, AudienceMember>();
   for (const p of profiles) {
     if (!p.globalId) continue;
     if (p.accountStatus !== 0) continue;
     if (opts.excludeUids.has(p.uid)) continue;
+    if (opts.excludeGlobalIds?.has(p.globalId)) continue;
     if (opts.excludeAdmins && p.role > 0) continue;
     const existing = byGid.get(p.globalId);
     if (existing) {
