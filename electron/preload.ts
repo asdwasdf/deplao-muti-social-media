@@ -964,6 +964,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     getQuota:(params: { accountId: string }) => ipcRenderer.invoke('fb:autoComment:getQuota', params),
     setLimits:(params: { accountId: string; limits: { batchHours?: number; batchLimit?: number } }) => ipcRenderer.invoke('fb:autoComment:setLimits', params),
     checkAccountSession:(params: { accountId: string }) => ipcRenderer.invoke('fb:autoComment:checkAccountSession', params),
+    resolveGroup:(params: { accountId: string; group: string }) => ipcRenderer.invoke('fb:autoComment:resolveGroup', params),
     fetchGroupPosts:(params: { accountId: string; groupId: string; limit: number; feedType?: 'relevant' | 'recent_activity' | 'new_posts' }) => ipcRenderer.invoke('fb:autoComment:fetchGroupPosts', params),
     // Browser debug
     debugDumpCookie:(params: { accountId: string }) => ipcRenderer.invoke('fb:debugDumpCookie', params),

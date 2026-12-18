@@ -87,6 +87,14 @@ test('long-running calls get long timeouts (runNow 35 min, fetchGroupPosts 5 min
   expect(client.call).toHaveBeenCalledWith('autoComment.fetchGroupPosts', { accountId: 'a', groupId: 'g', limit: 5 }, 5 * 60_000);
 });
 
+test('resolveGroup returns the numeric id, or the reason it was not found', async () => {
+  const { handlers, client } = setup(() => ({ groupId: '750' }));
+  expect(await handlers.get('fb:autoComment:resolveGroup')!({}, { accountId: 'a', group: 'ten.nhom' })).toEqual({ success: true, groupId: '750' });
+  expect(client.call).toHaveBeenCalledWith('autoComment.resolveGroup', { accountId: 'a', group: 'ten.nhom' }, 5 * 60_000);
+  const failed = setup(() => { throw new FbServiceError('remote', 'Không tìm được ID'); });
+  expect(await failed.handlers.get('fb:autoComment:resolveGroup')!({}, {})).toEqual({ success: false, error: 'Không tìm được ID' });
+});
+
 test('a hung service answers in Vietnamese, never with the raw timeout text', async () => {
   const slow = setup(() => { throw new FbServiceError('timeout', 'FB Service accounts.list timed out after 30000ms'); });
   expect(await slow.handlers.get('fbService:accounts:list')!({})).toEqual({ success: false, error: 'FB Service không phản hồi' });

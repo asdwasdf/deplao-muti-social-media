@@ -1356,6 +1356,8 @@ declare global {
         }>;
         setLimits:(params: { accountId: string; limits: Partial<AutoCommentLimitsDto> }) => Promise<{ success: boolean; limits?: AutoCommentLimitsDto; error?: string }>;
         checkAccountSession:(params: { accountId: string }) => Promise<{ success: boolean; state: 'verified' | 'cookie_missing' | 'expired' | 'unknown'; reason?: string; error?: string }>;
+        /** A group's link or custom address → its numeric id, looked up with the seeding account. */
+        resolveGroup:(params: { accountId: string; group: string }) => Promise<{ success: boolean; groupId?: string; error?: string }>;
         fetchGroupPosts:(params: { accountId: string; groupId: string; limit: number; feedType?: 'relevant' | 'recent_activity' | 'new_posts' }) => Promise<{
           success: boolean;
           accountId?: string;

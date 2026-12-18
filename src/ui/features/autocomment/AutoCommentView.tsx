@@ -16,7 +16,7 @@
  * Nick seeding tab (column "Giới hạn").
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import ipc from '@/lib/ipc';
 import {
   Badge, Button, Dialog, DialogFooter, DialogHeader, DialogTitle, DialogDescription,
@@ -25,6 +25,7 @@ import {
 import { AlertIcon, ClockIcon, HeartIcon, MegaphoneIcon, MessageSquareIcon, MoreHorizontalIcon, PlusIcon } from '@/components/common/icons';
 import { cn } from '@/lib/cn';
 import { buildFacebookGroupPostUrl } from './postUrl';
+import { parseGroupRef } from '../../../shared/facebook/groupRef';
 import { autoSchedule, flowQuotaFit, limitStatus } from './limitView';
 import type { AutoCommentLimitsDto } from '@/lib/ipc';
 import { useFbServiceStore, useServiceRunning } from '../fbservice/fbServiceStore';
@@ -203,6 +204,9 @@ export const AutoCommentView: React.FC = () => {
   const [formTargetUser, setFormTargetUser] = useState('');
   const [formMaxAgeDays, setFormMaxAgeDays] = useState(BUFF_DEFAULTS.target_max_age_days);
   const [formGroupInput, setFormGroupInput] = useState('');
+  const [resolvingGroup, setResolvingGroup] = useState(false);
+  /** Changes each time the form opens, so a slow group lookup never lands in another flow. */
+  const formSession = useRef(0);
   const [formDocId, setFormDocId] = useState('');
   // Comment limits of the form's nick; the flow's schedule is derived from them on save.
   const [formLimits, setFormLimits] = useState<AutoCommentLimitsDto | null>(null);
@@ -290,6 +294,8 @@ export const AutoCommentView: React.FC = () => {
   };
 
   const handleNewConfig = () => {
+    formSession.current++;
+    setResolvingGroup(false);
     setSelectedConfig(null);
     setFormAccountId(accounts[0]?.id || '');
     // Seed 2 mẫu mặc định từ DEFAULT_COMMENTS (split theo \n) — mỗi mẫu 1 textarea riêng.
@@ -313,6 +319,8 @@ export const AutoCommentView: React.FC = () => {
 
   const handleEditConfig = (config: AutoCommentConfig) => {
     if (!canCall()) return;
+    formSession.current++;
+    setResolvingGroup(false);
     setSelectedConfig(config);
     // A flow whose nick was removed opens with an empty picker.
     setFormAccountId(accounts.some((a) => a.id === config.account_id) ? config.account_id : '');
@@ -355,6 +363,7 @@ export const AutoCommentView: React.FC = () => {
   const handleSaveConfig = async () => {
     if (!canCall()) return;
     if (!formAccountId) { setError('Vui lòng chọn nick seeding'); return; }
+    if (resolvingGroup) { setError('Đang tìm ID nhóm, vui lòng đợi xong rồi lưu'); return; }
     const buff = formMode === 'person';
     if (buff && !formTargetUser.trim()) { setError('Vui lòng nhập link Facebook hoặc UID của người cần buff'); return; }
     // Mỗi mẫu trim whitespace; nếu trim rỗng → reject (yêu cầu người dùng xoá ô đó).
@@ -447,7 +456,7 @@ export const AutoCommentView: React.FC = () => {
   const handleFetchGroupPosts = async () => {
     if (!canCall()) return;
     if (!demoAccountId) { setError('Vui lòng chọn nick seeding'); return; }
-    const groupId = demoGroupId.match(/groups\/(\d+)|^\s*(\d+)\s*$/)?.slice(1).find(Boolean) || '';
+    const groupId = parseGroupRef(demoGroupId);
     if (!groupId) { setError('Group ID không hợp lệ'); return; }
 
     setDemoLoading(true);
@@ -514,14 +523,31 @@ export const AutoCommentView: React.FC = () => {
     } catch (err: any) { setError(err.message); }
   };
 
-  const addGroupId = () => {
-    const raw = formGroupInput.trim();
-    if (!raw) return;
-    // Accept: "1234567890", "facebook.com/groups/1234567890", "https://www.facebook.com/groups/1234567890/"
-    const match = raw.match(/groups\/(\d+)|^\d+$/);
-    const id = match ? (match[1] || match[0]) : '';
-    if (!id) { setError('Group ID không hợp lệ. Vui lòng nhập ID số hoặc URL group.'); return; }
-    if (!formGroupIds.includes(id)) setFormGroupIds([...formGroupIds, id]);
+  const addGroupId = async () => {
+    if (resolvingGroup || !formGroupInput.trim()) return;
+    const ref = parseGroupRef(formGroupInput);
+    if (!ref) { setError('Group ID không hợp lệ. Vui lòng nhập ID số hoặc URL group.'); return; }
+    let id = ref;
+    if (!/^\d+$/.test(ref)) {
+      // A custom address (facebook.com/groups/ten-nhom): the nick opens the group to read its numeric id.
+      if (!canCall()) return;
+      if (!formAccountId) { setError('Vui lòng chọn nick seeding trước khi thêm link nhóm dạng tên'); return; }
+      const session = formSession.current;
+      setError(null);
+      setResolvingGroup(true);
+      try {
+        const r = await ipc.autoComment.resolveGroup({ accountId: formAccountId, group: ref });
+        if (session !== formSession.current) return; // another flow was opened meanwhile
+        if (!r.success || !r.groupId) { setError(r.error || 'Không tìm được ID của group'); return; }
+        id = r.groupId;
+      } catch (err: any) {
+        if (session === formSession.current) setError(err.message);
+        return;
+      } finally {
+        if (session === formSession.current) setResolvingGroup(false);
+      }
+    }
+    setFormGroupIds((current) => (current.includes(id) ? current : [...current, id]));
     setFormGroupInput('');
   };
 
@@ -837,17 +863,19 @@ export const AutoCommentView: React.FC = () => {
                 <input
                   type="text"
                   className="flex-1 h-11 px-4 rounded-lg border border-input bg-field text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-all"
-                  placeholder="Nhập Group ID hoặc URL..."
+                  placeholder="Nhập Group ID hoặc link nhóm (kể cả link dạng tên)..."
                   value={formGroupInput}
+                  disabled={resolvingGroup}
                   onChange={(e) => setFormGroupInput(e.target.value)}
                   onKeyPress={(e) => e.key === 'Enter' && (e.preventDefault(), addGroupId())}
                 />
                 <button
                   onClick={addGroupId}
-                  className="h-11 px-5 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-hover transition-colors flex items-center gap-2"
+                  disabled={resolvingGroup}
+                  className="h-11 px-5 rounded-lg bg-primary text-white text-sm font-medium hover:bg-primary-hover transition-colors flex items-center gap-2 disabled:opacity-50"
                 >
                   <IconPlus />
-                  <span>Thêm</span>
+                  <span>{resolvingGroup ? 'Đang tìm ID…' : 'Thêm'}</span>
                 </button>
               </div>
               <div className="space-y-2">

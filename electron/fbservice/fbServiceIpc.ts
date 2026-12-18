@@ -116,6 +116,8 @@ export function registerAutoCommentServiceIpc(
     viaService(m(), 'autoComment.getWorkerStatus', undefined, (status) => ({ success: true, status })));
   ipcMain.handle('fb:autoComment:checkAccountSession', (_e, p: { accountId: string }) =>
     viaService(m(), 'autoComment.checkAccountSession', p, (r) => ({ success: true, ...r }), { state: 'unknown' }));
+  ipcMain.handle('fb:autoComment:resolveGroup', (_e, p: { accountId: string; group: string }) =>
+    viaService(m(), 'autoComment.resolveGroup', p, (r) => ({ success: true, groupId: r?.groupId }), {}, FETCH_GROUP_POSTS_TIMEOUT_MS));
   ipcMain.handle('fb:autoComment:fetchGroupPosts', (_e, p: any) =>
     viaService(m(), 'autoComment.fetchGroupPosts', p, ok, {}, FETCH_GROUP_POSTS_TIMEOUT_MS));
   ipcMain.handle('fb:autoComment:startWorker', () =>

@@ -17,6 +17,7 @@ import { withBrowserCommenter, type BrowserCommenter } from './autoCommentBrowse
 import {
   BUFF_WINDOW_MS,
   buildGroupMemberUrl,
+  extractGroupId,
   extractMemberPosts,
   extractUserId,
   groupLinkNames,
@@ -28,6 +29,7 @@ import {
   type MemberPost,
 } from './autoCommentBuff';
 import { saveGroupPostsJson } from './autoCommentFiles';
+import { parseGroupRef } from '../../shared/facebook/groupRef';
 import type { SqlStore } from '../../fbservice/db/ServiceDatabase';
 import { SessionError, type SeedingSession, type SessionProvider } from '../../fbservice/accounts/SessionProvider';
 import Logger from '../../utils/Logger';
@@ -699,14 +701,28 @@ export class FacebookAutoCommentService {
     };
   }
 
+  /** A group's link, id or custom address → its numeric id. A custom address is looked up in the account's browser. */
+  async resolveGroup(accountId: string, raw: string): Promise<{ groupId: string }> {
+    const ref = parseGroupRef(raw);
+    if (!ref) throw new Error('Group ID không hợp lệ');
+    if (/^\d+$/.test(ref)) return { groupId: ref };
+    const session = await this.openSession(accountId);
+    const url = `https://www.facebook.com/groups/${encodeURIComponent(ref)}/`;
+    const page = await renderGroupFeed(this.deps.browser, session.accountId, url, { maxScrolls: 0, allGraphql: true });
+    if (!page.success) throw new Error(page.error || `Không mở được group "${ref}"`);
+    if (/\/(login|checkpoint)(\/|\.php|\?|$)/.test(page.url || '')) throw new Error('Nick seeding cần đăng nhập lại');
+    const groupId = extractGroupId(page.html || '', ref);
+    if (!groupId) throw new Error(`Không tìm được ID của group "${ref}". Hãy kiểm tra link hoặc nhập ID số`);
+    return { groupId };
+  }
+
   async fetchGroupPostsForVerification(
     accountId: string,
     rawGroupId: string,
     requestedLimit: number,
     feedType: FacebookGroupFeedType = 'new_posts',
   ): Promise<GroupPostVerification> {
-    const groupId = normalizeGroupId(rawGroupId);
-    if (!groupId) throw new Error('Group ID không hợp lệ');
+    const { groupId } = await this.resolveGroup(accountId, rawGroupId);
 
     const limit = Math.min(100, Math.max(1, Math.floor(Number(requestedLimit) || 0)));
     const session = await this.openSession(accountId);
@@ -1200,7 +1216,8 @@ export class FacebookAutoCommentService {
         maxScrolls: Math.min(30, Math.max(4, Math.ceil(limit / 2))),
         scrollDelayMs: 1500,
         stableScrolls: 3,
-        isEnough: (markup) => countGroupPostLinks(markup, groupId) >= limit,
+        isEnough: (markup) => groupLinkNames(markup, groupId)
+          .reduce((sum, name) => sum + countGroupPostLinks(markup, name), 0) >= limit,
       });
       if (rendered.success && rendered.html) {
         const renderedPosts = this.parseWwwGroupFeed(rendered.html, groupId);
@@ -1740,7 +1757,8 @@ export function extractPostIdsFromWwwFeed(html: string, groupId: string): GroupP
   // Facebook embeds feed URLs both normally and JSON-escaped (`\/groups\/...`).
   // Only IDs coupled to this exact group URL are safe post IDs. Generic fields
   // such as actorID, fbid, post_id and id also describe users/tracking objects.
-  const groupPath = String(groupId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A group with a custom address links its posts by that name, not by its id.
+  const groupPath = `(?:${groupLinkNames(html, groupId).map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`;
   const timestampPattern = /["'](?:creation_time|publish_time|created_time|creation_timestamp)["']\s*:\s*["']?(\d{10,13})/g;
   const directPatterns = [
     new RegExp(`(?:/|\\\\/)groups(?:/|\\\\/)${groupPath}(?:/|\\\\/)permalink(?:/|\\\\/)(\\d+)`, 'g'),

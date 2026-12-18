@@ -128,6 +128,21 @@ export function groupLinkNames(markup: string, groupId: string): string[] {
   return [...names];
 }
 
+/** Numeric id of the group with this custom address; '' when the page does not show it. */
+export function extractGroupId(markup: string, name: string): string {
+  let id = '';
+  const walk = (node: any) => {
+    if (id || !node || typeof node !== 'object') return;
+    if (typeof node.url === 'string' && /^\d+$/.test(String(node.id ?? ''))) {
+      const m = node.url.match(/\/groups\/([A-Za-z0-9._-]+)\/?$/);
+      if (m && m[1].toLowerCase() === name.toLowerCase()) { id = String(node.id); return; }
+    }
+    for (const key of Object.keys(node)) walk(node[key]);
+  };
+  jsonDocuments(markup).forEach(walk);
+  return id || markup.match(/fb:\/\/group\/(\d+)/)?.[1] || '';
+}
+
 /** The person's posts in this group. A post whose author or publish time cannot be read is left out. */
 export function extractMemberPosts(markup: string, groupId: string, userId: string): MemberPost[] {
   const groupNames = groupLinkNames(markup, groupId);

@@ -284,6 +284,7 @@ export function createServiceApp(opts: ServiceAppOptions): ServiceApp {
     'autoComment.startWorker': async () => { autoComment.start(); return { ok: true }; },
     'autoComment.stopWorker': async () => { autoComment.stop(); return { ok: true }; },
     'autoComment.checkAccountSession': async ({ accountId }: { accountId: string }) => autoComment.checkAccountSession(accountId),
+    'autoComment.resolveGroup': async (p: any) => autoComment.resolveGroup(String(p?.accountId || ''), p?.group),
     'autoComment.fetchGroupPostsForVerification': async (p: any) =>
       autoComment.fetchGroupPostsForVerification(p.accountId, p.groupId, p.limit, p.feedType),
     'autoComment.fetchGroupPosts': async (p: any) => autoComment.fetchGroupPosts(p.accountId, p.groupId, p.limit, p.feedType),
