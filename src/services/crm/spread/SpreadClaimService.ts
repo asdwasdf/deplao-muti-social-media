@@ -6,6 +6,9 @@ import { isStaleClaim, planClaim, shouldClaim, shouldFinishSpread, type ClaimInp
 import { isOptOutReply, matchOptOut } from '../../../shared/crm/spread/optOut';
 
 const DECRYPT_TIMEOUT_MS = 15_000;
+/** After this many consecutive decrypt throws for one target, skip it so it cannot stall the account. */
+const MAX_CONSECUTIVE_THROWS = 3;
+const REPEATED_ERROR = 'không đổi được uid (lỗi lặp lại)';
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -23,6 +26,8 @@ export class SpreadClaimService {
   private static instance: SpreadClaimService;
   private readonly inFlight = new Set<string>();
   private unhook: (() => void) | null = null;
+  /** targetId → consecutive throws while claiming it. */
+  private readonly throwCounts = new Map<number, number>();
 
   public static getInstance(): SpreadClaimService {
     if (!SpreadClaimService.instance) SpreadClaimService.instance = new SpreadClaimService();
@@ -58,6 +63,7 @@ export class SpreadClaimService {
 
       const token = target.global_id;
       const res: any = await withTimeout(Promise.resolve(api.decryptGlobalID([token])), DECRYPT_TIMEOUT_MS, 'decryptGlobalID');
+      this.throwCounts.delete(target.id);
       const raw = res?.data?.[token];
       const plan = planClaim(raw != null && raw !== '' ? String(raw) : null);
 
@@ -66,13 +72,23 @@ export class SpreadClaimService {
         resolved = db.setSpreadTargetResolved(target.id, zaloId, plan.uid);
         if (!resolved) Logger.warn(`[SpreadClaim] ${zaloId}: target ${target.id} no longer claimed by this account, dropped`);
       } else {
-        db.setSpreadTargetStatus(target.id, 'skipped', plan.error);
+        // Guarded: a no-op when the target was released and re-claimed by another account during the decrypt.
+        db.skipSpreadTarget(target.id, zaloId, plan.error);
         resolved = true;
       }
     } catch (err: any) {
       Logger.warn(`[SpreadClaim] claimIfNeeded ${zaloId}${targetId != null ? ` target ${targetId}` : ''}: ${err?.message || err}`);
       if (targetId != null && !resolved) {
-        try { DatabaseService.getInstance().releaseSpreadTarget(targetId, zaloId); }
+        try {
+          const n = (this.throwCounts.get(targetId) || 0) + 1;
+          if (n >= MAX_CONSECUTIVE_THROWS) {
+            this.throwCounts.delete(targetId);
+            DatabaseService.getInstance().skipSpreadTarget(targetId, zaloId, REPEATED_ERROR);
+          } else {
+            this.throwCounts.set(targetId, n);
+            DatabaseService.getInstance().releaseSpreadTarget(targetId, zaloId);
+          }
+        }
         catch (e: any) { Logger.warn(`[SpreadClaim] release target ${targetId}: ${e?.message || e}`); }
       }
     } finally {

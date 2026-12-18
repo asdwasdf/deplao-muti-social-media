@@ -9270,6 +9270,17 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] releaseSpreadTarget: ${err.message}`); return false; }
     }
 
+    /** claimed → skipped, only while still claimed by zaloId and unresolved. Returns true when applied. */
+    public skipSpreadTarget(targetId: number, zaloId: string, error: string): boolean {
+        if (!this.initialized) return false;
+        try {
+            return this.runChanges(
+                `UPDATE crm_spread_targets SET status='skipped', error=? WHERE id=? AND status='claimed' AND claimed_by=? AND claimed_uid=''`,
+                [error, targetId, zaloId],
+            ) === 1;
+        } catch (err: any) { Logger.error(`[DB] skipSpreadTarget: ${err.message}`); return false; }
+    }
+
     public getSpreadTargetByChildContact(campaignId: number, contactId: string): SpreadTarget | null {
         if (!this.initialized) return null;
         try {
