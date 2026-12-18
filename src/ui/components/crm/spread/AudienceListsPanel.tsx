@@ -108,7 +108,7 @@ export default function AudienceListsPanel() {
       ? tr('Tất cả nhóm')
       : groupIds.length === 1
         ? (groups.find(g => g.contact_id === groupIds[0])?.display_name || groupIds[0])
-        : trx('{{count}} nhóm', { count: groupIds.length });
+        : tr('{{count}} nhóm', { count: groupIds.length });
     const d = new Date();
     const date = `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
     return `${groupPart} · ${accountName(sourceId)} · ${date}`;
