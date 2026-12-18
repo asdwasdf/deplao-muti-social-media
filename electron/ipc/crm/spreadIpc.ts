@@ -177,9 +177,7 @@ export function registerSpreadIpc(): void {
             if (spread.status === 'done') return { success: false, error: tr('Chiến dịch đã kết thúc') };
             const sender = String(zaloId || '');
             if (!isSpreadSenderAccount(db, sender)) return { success: false, error: tr('Không tìm thấy tài khoản Zalo') };
-            const children = db.getSpreadChildren(id).filter(c => c.owner_zalo_id === sender);
-            // A removed sender (only 'done' children) stays out, as in the UI
-            if (children.length && children.every(c => c.status === 'done')) return { success: false, error: tr('Tài khoản này đã bị gỡ khỏi chiến dịch') };
+            // A removed sender (only 'done' children) can be added back: its child is re-opened with the current message and limits
             // Paused spread: the new / re-opened child waits paused and its queue is not started
             const paused = spread.status === 'paused';
             const campaignId = db.addSpreadChild(id, sender, paused ? 'paused' : 'active');

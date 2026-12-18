@@ -116,10 +116,13 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
     if (s.status === 'active' && s.dailyLimit > 0 && s.sentToday >= s.dailyLimit) return { text: tr('Hết lượt hôm nay'), cls: 'text-warning' };
     if (s.status === 'active') return { text: tr('Đang chạy'), cls: 'text-success' };
     if (s.status === 'paused') return { text: tr('Tạm dừng'), cls: 'text-warning' };
+    if (isRemoved(s)) return { text: tr('Đã gỡ'), cls: 'text-muted-foreground' };
     return { text: tr('Hoàn thành'), cls: 'text-primary' };
   };
 
-  const taken = new Set(detail.senders.map(s => s.zaloId));
+  // A 'done' child while the spread still runs = a sender that was removed ("Gỡ"); it can be added back
+  const isRemoved = (s: SpreadDetailDto['senders'][number]) => s.status === 'done' && campaign.status !== 'done';
+  const taken = new Set(detail.senders.filter(s => !isRemoved(s)).map(s => s.zaloId));
   const addable = accounts.filter(a => supportsSpread(a) && !taken.has(a.zalo_id));
 
   const FILTERS: Array<[StatusFilter, string]> = [
@@ -196,7 +199,9 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
                 <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{trx('Hôm nay {{sent}}/{{limit}}', { sent: s.sentToday, limit: s.dailyLimit })}</p>
                 <div className="mt-1 flex items-center justify-between">
                   <span className={`text-11 font-medium ${st.cls}`}>{st.text}</span>
-                  <Button variant="ghost" size="sm" onClick={() => removeSender(s.zaloId)}>{tr('Gỡ')}</Button>
+                  {campaign.status === 'done' ? null : isRemoved(s)
+                    ? <Button variant="ghost" size="sm" onClick={() => addSender(s.zaloId)}>{tr('Thêm lại')}</Button>
+                    : <Button variant="ghost" size="sm" onClick={() => removeSender(s.zaloId)}>{tr('Gỡ')}</Button>}
                 </div>
               </div>
             );

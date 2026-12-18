@@ -9462,29 +9462,37 @@ class DatabaseService {
     }
 
     /**
-     * Adds a sender to a spread. A non-done child of that account is re-opened with `status` (auto-stop cleared); otherwise a
-     * new child with `status` copies the template, limits and delays from an existing child. `status` is 'paused' while the
-     * spread is paused. Returns the child campaign id (0 on failure).
+     * Adds a sender to a spread, also one that was removed earlier. The account's latest child (open or removed) is re-opened
+     * with `status` (auto-stop cleared); otherwise a new child is created. Either way the message, limits and delays come from
+     * the spread row, since a removed child missed later edits. `status` is 'paused' while the spread is paused. Returns the
+     * child campaign id (0 on failure).
      */
     public addSpreadChild(spreadId: number, zaloId: string, status: 'active' | 'paused' = 'active'): number {
         if (!this.initialized) return 0;
         try {
             return this.transaction(() => {
                 const now = Date.now();
-                const mine = this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=? AND status<>'done' ORDER BY id LIMIT 1`, [spreadId, zaloId]);
+                const r = this.queryOne<any>(`SELECT * FROM crm_spread_campaigns WHERE id=?`, [spreadId]);
+                if (!r) throw new Error('spread not found');
+                const spread = this.mapSpreadCampaign(r);
+                const message = buildChildTemplate(spread.template_message, spread.images, spread.opt_out_enabled, spread.opt_out_line);
+                const delayMid = Math.round((spread.delay_min + spread.delay_max) / 2);
+                const mine = this.queryOne<any>(
+                    `SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=? ORDER BY (status<>'done') DESC, id DESC LIMIT 1`,
+                    [spreadId, zaloId],
+                );
                 if (mine) {
                     this.run(
-                        `UPDATE crm_campaigns SET status=?, consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=? WHERE id=?`,
-                        [status, now, mine.id],
+                        `UPDATE crm_campaigns SET status=?, template_message=?, delay_seconds=?, delay_min_seconds=?, delay_max_seconds=?, daily_send_limit=?,
+                         daily_start_time=?, consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=? WHERE id=?`,
+                        [status, message, delayMid, spread.delay_min, spread.delay_max, spread.daily_limit, spread.daily_start_time, now, mine.id],
                     );
                     return Number(mine.id);
                 }
-                const tpl = this.queryOne<any>(`SELECT * FROM crm_campaigns WHERE spread_id=? ORDER BY id LIMIT 1`, [spreadId]);
-                if (!tpl) throw new Error('spread has no child to copy from');
                 return this.runInsert(
                     `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, stop_after_failures, stop_strangers_only, spread_id, created_at, updated_at)
                      VALUES (?, 'zalo', ?, ?, 'message', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-                    [zaloId, tpl.name, tpl.template_message, status, tpl.delay_seconds, tpl.delay_min_seconds, tpl.delay_max_seconds, tpl.daily_send_limit, tpl.daily_start_time, SPREAD_CHILD_STOP_AFTER_FAILURES, spreadId, now, now],
+                    [zaloId, spread.name, message, status, delayMid, spread.delay_min, spread.delay_max, spread.daily_limit, spread.daily_start_time, SPREAD_CHILD_STOP_AFTER_FAILURES, spreadId, now, now],
                 );
             });
         } catch (err: any) { Logger.error(`[DB] addSpreadChild: ${err.message}`); return 0; }
