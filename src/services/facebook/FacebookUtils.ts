@@ -404,6 +404,9 @@ export function resolvePlaywrightBrowserPath(): string {
     path.resolve(process.cwd(), 'playwright-browsers', 'chrome-win64', exeName),
     path.resolve(process.cwd(), 'playwright-browsers', 'chrome-win', exeName),
     path.resolve(process.cwd(), 'playwright-browsers', 'chromium', exeName),
+    // Linux layouts that `npm run install:playwright` copies here: this copy survives an emptied ~/.cache
+    path.resolve(process.cwd(), 'playwright-browsers', 'chrome-linux64', exeName),
+    path.resolve(process.cwd(), 'playwright-browsers', 'chrome-linux', exeName),
   ];
   const cacheRoot = process.env.LOCALAPPDATA
     ? path.join(process.env.LOCALAPPDATA, 'ms-playwright')
