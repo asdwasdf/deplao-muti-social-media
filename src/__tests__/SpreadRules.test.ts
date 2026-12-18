@@ -8,6 +8,9 @@ describe('spread rules', () => {
     expect(shouldFinishSpread({ ...zero, sent: 5 })).toBe(true);
     expect(shouldFinishSpread({ ...zero, sent: 5, pending: 1 })).toBe(false);
     expect(shouldFinishSpread({ ...zero, claimed: 1 })).toBe(false);
+    // last open target closed without a send (skipped claim / opt-out) still finishes the spread
+    expect(shouldFinishSpread({ ...zero, sent: 1, skipped: 1 })).toBe(true);
+    expect(shouldFinishSpread({ ...zero, sent: 1, opted_out: 2 })).toBe(true);
   });
 
   it('detects stale claims', () => {

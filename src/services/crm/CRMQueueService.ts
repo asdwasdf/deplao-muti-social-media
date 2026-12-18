@@ -206,6 +206,15 @@ class CRMQueueService {
         const db = DatabaseService.getInstance();
         const item = db.getNextPendingCampaignContact(zaloId);
         if (!item) {
+            // Spread child: its last open targets can close without a send (skipped claim, opt-out, stale release) → finish it here
+            try {
+                const child = db.getActiveSpreadChild(zaloId);
+                if (child && SpreadClaimService.getInstance().isSpreadChildDone(child.campaignId) === true) {
+                    this.checkCampaignCompletion(child.campaignId, zaloId);
+                }
+            } catch (err: any) {
+                Logger.warn(`[CRMQueue] spread completion ${zaloId}: ${err?.message || err}`);
+            }
             this.checkAndStopIfIdle(zaloId);
             return;
         }
