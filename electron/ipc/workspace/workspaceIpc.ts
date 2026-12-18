@@ -371,6 +371,13 @@ export function registerWorkspaceIpc(mainWindow: BrowserWindow | null): void {
                     Logger.error(`[workspaceIpc] Workflow rehookEvents failed: ${err?.message || err}`);
                 }
 
+                // Spread campaigns: re-register the opt-out reply hook (clearBeforeSendHooks removed it)
+                try {
+                    require('../../../src/services/crm/spread/SpreadClaimService').default.getInstance().hookEvents();
+                } catch (err: any) {
+                    Logger.error(`[workspaceIpc] Spread hookEvents failed: ${err?.message || err}`);
+                }
+
                 // Plugins: the local workspace running in the background changed → stop the old workspace's plugins, run the enabled plugins of the new workspace
                 // (background). Switching to / leaving an employee workspace: plugins keep running, only the UI is told to reload.
                 try {

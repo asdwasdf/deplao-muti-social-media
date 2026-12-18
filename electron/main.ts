@@ -1789,6 +1789,18 @@ app.whenReady().then(async () => {
   }, 3700);
   // Initialize Workflow Engine after a short delay to ensure DB is ready
   setTimeout(() => WorkflowEngineService.getInstance().initialize(), 2000);
+  // Spread campaigns: watch opt-out replies, hand stale claims back to the pool now and every hour
+  setTimeout(() => {
+    try {
+      const SpreadClaimService = require('../src/services/crm/spread/SpreadClaimService').default;
+      SpreadClaimService.getInstance().hookEvents();
+      SpreadClaimService.getInstance().releaseStale();
+      setInterval(() => {
+        try { SpreadClaimService.getInstance().releaseStale(); }
+        catch (err: any) { console.error('[main] Spread releaseStale error:', err.message); }
+      }, 60 * 60 * 1000).unref?.();
+    } catch (err: any) { console.error('[main] SpreadClaimService init error:', err.message); }
+  }, 2000);
   // Initialize Integration Registry. integration:payment → trigger.payment is registered automatically by WorkflowEngineService
   // (rehookEvents): adding a hook here would run every payment workflow twice.
   setTimeout(() => IntegrationRegistry.initialize(), 2500);

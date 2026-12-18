@@ -27,6 +27,7 @@ import { isOnWhatsApp } from '../whatsapp/send';
 import type { CRMCampaign } from '../../models';
 import { automationsPausedAfterRestore } from '../cloudflare/restoreGate';
 import { tr } from '../../shared/i18n';
+import SpreadClaimService from './spread/SpreadClaimService';
 
 /**
  * CRMQueueService - runs in the main process
@@ -97,8 +98,10 @@ class CRMQueueService {
 
     /** Stop if no campaign is active any more */
     public checkAndStopIfIdle(zaloId: string): void {
-        const hasActive = DatabaseService.getInstance().hasActiveCampaigns(zaloId);
-        if (!hasActive) this.stopForAccount(zaloId);
+        const db = DatabaseService.getInstance();
+        const hasActive = db.hasActiveCampaigns(zaloId);
+        // An active spread child has no pending contact between claims: keep ticking so it can claim the next target
+        if (!hasActive && !db.getActiveSpreadChild(zaloId)) this.stopForAccount(zaloId);
     }
 
     public getStatus(zaloId: string): { running: boolean; tokens: number; maxTokens: number; lastSentAt: number; dailyPaused: boolean } {
@@ -189,6 +192,17 @@ class CRMQueueService {
             return;
         }
 
+        // Spread campaign: move at most one pool target into this account's active child campaign. Guarded like a send so two
+        // overlapping ticks cannot both claim; a claim error must never break ordinary campaigns.
+        this.isProcessing.set(zaloId, true);
+        try {
+            await SpreadClaimService.getInstance().claimIfNeeded(zaloId);
+        } catch (err: any) {
+            Logger.warn(`[CRMQueue] spread claim ${zaloId}: ${err?.message || err}`);
+        } finally {
+            this.isProcessing.set(zaloId, false);
+        }
+
         const db = DatabaseService.getInstance();
         const item = db.getNextPendingCampaignContact(zaloId);
         if (!item) {
@@ -273,7 +287,7 @@ class CRMQueueService {
             db.updateCampaignContactStatus(item.id!, 'failed', reason);
             db.save();
             this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', reason);
-            this.finishContact(zaloId, item.campaign_id, campaignData, {
+            this.finishContact(zaloId, item.campaign_id, item.contact_id, campaignData, {
                 failed: true, error: reason, strangersOnly: false, counted: true,
             });
             return;
@@ -347,7 +361,7 @@ class CRMQueueService {
                     db.save();
                     this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', tr('Không tìm thấy SĐT trên Zalo'));
                     // An account that is limited on phone lookups also returns "không tìm thấy" (not found) → counts toward the consecutive error streak (an unknown phone = a stranger)
-                    this.finishContact(zaloId, item.campaign_id, campaignData, outcome(true, tr('Không tìm thấy SĐT trên Zalo')));
+                    this.finishContact(zaloId, item.campaign_id, item.contact_id, campaignData, outcome(true, tr('Không tìm thấy SĐT trên Zalo')));
                     this.isProcessing.set(zaloId, false);
                     return;
                 }
@@ -375,7 +389,7 @@ class CRMQueueService {
                     db.save();
                     this.broadcastProgress(zaloId, item.campaign_id, item.contact_id, 'failed', notOnWa);
                     // A number that is not on WhatsApp is the contact's problem, not the account's: it does not count toward the error streak
-                    this.finishContact(zaloId, item.campaign_id, campaignData, { ...outcome(true, notOnWa), counted: false });
+                    this.finishContact(zaloId, item.campaign_id, item.contact_id, campaignData, { ...outcome(true, notOnWa), counted: false });
                     this.isProcessing.set(zaloId, false);
                     return;
                 }
@@ -710,7 +724,7 @@ class CRMQueueService {
             Logger.log(`[CRMQueue] ${outcomeStatus === 'failed' ? '❌ Failed' : outcomeError ? '⚠️ Partly sent' : '✅ Sent'} to ${effectiveContactId} (campaign ${item.campaign_id})`);
             this.broadcastProgress(zaloId, item.campaign_id, effectiveContactId, outcomeStatus, outcomeError);
             // A partial error (mixed: one action succeeded) = the account can still send → does not count toward the consecutive errors
-            this.finishContact(zaloId, item.campaign_id, campaignData, outcome(outcomeStatus === 'failed', outcomeError));
+            this.finishContact(zaloId, item.campaign_id, item.contact_id, campaignData, outcome(outcomeStatus === 'failed', outcomeError));
 
         } catch (err: any) {
             const errMsg = err?.message || String(err);
@@ -745,7 +759,7 @@ class CRMQueueService {
             this.tokens.set(zaloId, Math.max(0, (this.tokens.get(zaloId) ?? 1) - 1));
             this.lastSentAt.set(zaloId, Date.now());
             this.broadcastProgress(zaloId, item.campaign_id, effectiveContactId, 'failed', errMsg);
-            this.finishContact(zaloId, item.campaign_id, campaignData, outcome(true, errMsg));
+            this.finishContact(zaloId, item.campaign_id, item.contact_id, campaignData, outcome(true, errMsg));
         } finally {
             this.isProcessing.set(zaloId, false);
         }
@@ -758,11 +772,22 @@ class CRMQueueService {
             const contacts = db.getCampaignContacts(campaignId);
             const hasPending = contacts.some(c => c.status === 'pending' || c.status === 'sending');
             if (!hasPending) {
+                // A spread child stays active while its spread still has targets to claim; the last one finishes every sibling
+                const spreadDone = SpreadClaimService.getInstance().isSpreadChildDone(campaignId);
+                if (spreadDone === false) return false;
+                let siblingOwners: string[] = [];
+                if (spreadDone === true) {
+                    const spreadId = Number((db.getCRMCampaign(campaignId) as any)?.spread_id) || 0;
+                    db.setSpreadStatus(spreadId, 'done');
+                    siblingOwners = db.query<any>(`SELECT DISTINCT owner_zalo_id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id<>?`, [spreadId, zaloId])
+                        .map(r => r.owner_zalo_id);
+                }
                 db.updateCRMCampaignStatus(campaignId, 'done');
                 db.save();
                 Logger.log(`[CRMQueue] Campaign ${campaignId} completed`);
                 EventBroadcaster.emit('crm:campaignDone', { zaloId, campaignId });
                 this.checkAndStopIfIdle(zaloId);
+                for (const owner of siblingOwners) this.checkAndStopIfIdle(owner);
                 return true;
             }
         } catch (err: any) {
@@ -775,7 +800,11 @@ class CRMQueueService {
      * After each contact sent / phone lookup: no recipients left → Completed (a finished campaign is not auto-stopped); otherwise record the consecutive
      * error streak; at the threshold, auto-stop.
      */
-    private finishContact(zaloId: string, campaignId: number, campaign: CRMCampaign | null, outcome: StreakOutcome): void {
+    private finishContact(zaloId: string, campaignId: number, contactId: string, campaign: CRMCampaign | null, outcome: StreakOutcome): void {
+        // Spread child: mirror the final status onto its pool target before the completion check counts the pool
+        if ((campaign as any)?.spread_id) {
+            SpreadClaimService.getInstance().onContactFinished(campaignId, contactId, outcome.failed ? 'failed' : 'sent', outcome.error);
+        }
         if (this.checkCampaignCompletion(campaignId, zaloId)) return;
         this.trackFailureStreak(zaloId, campaignId, campaign, outcome);
     }
@@ -800,6 +829,8 @@ class CRMQueueService {
             // Only stop a campaign that is still running (paused by hand / deleted while sending → leave it as is)
             if (!db.autoStopCRMCampaign(campaignId, reason, resumeAt)) return;
             db.save();
+            // Spread child: hand its claims back to the pool so the other senders can take them
+            SpreadClaimService.getInstance().onChildAutoStopped(campaignId);
             Logger.warn(`[CRMQueue] ⏸ Campaign ${campaignId} auto-stopped: ${reason}${resumeAt ? ` (resumes ${new Date(resumeAt).toISOString()})` : ''}`);
             EventBroadcaster.emit('crm:campaignChanged', { action: 'status', ownerZaloId: zaloId, campaignId, status: 'paused' });
             EventBroadcaster.emit('crm:campaignAutoStopped', {
