@@ -11,6 +11,7 @@ import type { GeoPoint } from '../../shared/maps/googleMapsLink';
 import { useAppStore } from '../store/app/appStore';
 import type { TelegramForumTopicContext } from '../../models/telegram/telegram';
 import type { ContactsInfoRefreshResult } from '../../models/chat/contact';
+import type { AudienceList as SpreadAudienceList, AudienceMember as SpreadAudienceMember, SpreadCampaign as SpreadCampaignDto, SpreadTarget as SpreadTargetDto } from '../../models/spread';
 import type {
   TelegramCallHistoryItem, TelegramChatSettings, TelegramContactItem, TelegramCreateChannelResult, TelegramMissingInvitee,
 } from '../../shared/telegram/telegramQuickModel';
@@ -798,6 +799,21 @@ declare global {
         setLocalLabelOrder: (params: { id: number; order: number }) => Promise<{ success: boolean; error?: string }>;
       };
       crm: {
+        spread: {
+          buildList: (params: { sourceZaloId: string; groupIds: string[]; name: string; excludeAdmins: boolean; listId?: number }) => Promise<{ success: boolean; data?: { listId: number; added: number; total: number; skipped: number }; error?: string }>;
+          getLists: () => Promise<{ success: boolean; data?: SpreadAudienceList[]; error?: string }>;
+          getListMembers: (params: { listId: number }) => Promise<{ success: boolean; data?: SpreadAudienceMember[]; error?: string }>;
+          deleteList: (params: { listId: number }) => Promise<{ success: boolean; error?: string }>;
+          create: (params: { campaign: Partial<Omit<SpreadCampaignDto, 'id' | 'status' | 'created_at'>> & { list_id: number; template_message: string }; senderZaloIds: string[] }) => Promise<{ success: boolean; data?: { id: number }; error?: string }>;
+          getAll: () => Promise<{ success: boolean; data?: SpreadCampaignDto[]; error?: string }>;
+          getDetail: (params: { id: number }) => Promise<{ success: boolean; data?: SpreadDetailDto; error?: string }>;
+          setStatus: (params: { id: number; status: 'active' | 'paused' | 'done' }) => Promise<{ success: boolean; error?: string }>;
+          addSender: (params: { id: number; zaloId: string }) => Promise<{ success: boolean; data?: { campaignId: number }; error?: string }>;
+          removeSender: (params: { id: number; zaloId: string }) => Promise<{ success: boolean; error?: string }>;
+          removeOptOut: (params: { globalId: string }) => Promise<{ success: boolean; error?: string }>;
+          /** Progress of an audience list build; returns the unsubscribe function. */
+          onBuildProgress: (cb: (p: { done: number; total: number }) => void) => () => void;
+        };
         getNotes: (params: { zaloId: string; contactId: string }) => Promise<{ success: boolean; notes: any[] }>;
         saveNote: (params: { zaloId: string; note: any }) => Promise<{ success: boolean; id: number; note?: any; error?: string }>;
         deleteNote: (params: { zaloId: string; noteId: number }) => Promise<{ success: boolean }>;
@@ -1743,6 +1759,13 @@ export interface AutoLaunchStatus {
 }
 
 const erp = wrapErpApi(window.electronAPI?.erp);
+
+export interface SpreadDetailDto {
+  campaign: SpreadCampaignDto;
+  counts: Record<string, number>;
+  senders: Array<{ zaloId: string; campaignId: number; sentToday: number; dailyLimit: number; status: string; autoStopReason: string }>;
+  targets: SpreadTargetDto[];
+}
 
 export const ipc = {
   login: window.electronAPI?.login,

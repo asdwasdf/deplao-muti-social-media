@@ -464,6 +464,25 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ─── CRM ─────────────────────────────────────────────────────────
   crm: {
+    spread: {
+      buildList: (params: any) => ipcRenderer.invoke('spread:buildList', params),
+      getLists: () => ipcRenderer.invoke('spread:getLists'),
+      getListMembers: (params: any) => ipcRenderer.invoke('spread:getListMembers', params),
+      deleteList: (params: any) => ipcRenderer.invoke('spread:deleteList', params),
+      create: (params: any) => ipcRenderer.invoke('spread:create', params),
+      getAll: () => ipcRenderer.invoke('spread:getAll'),
+      getDetail: (params: any) => ipcRenderer.invoke('spread:getDetail', params),
+      setStatus: (params: any) => ipcRenderer.invoke('spread:setStatus', params),
+      addSender: (params: any) => ipcRenderer.invoke('spread:addSender', params),
+      removeSender: (params: any) => ipcRenderer.invoke('spread:removeSender', params),
+      removeOptOut: (params: any) => ipcRenderer.invoke('spread:removeOptOut', params),
+      /** Subscribe to list build progress; returns the unsubscribe function. */
+      onBuildProgress: (cb: (p: { done: number; total: number }) => void) => {
+        const sub = (_e: any, p: any) => cb(p);
+        ipcRenderer.on('spread:buildProgress', sub);
+        return () => { ipcRenderer.removeListener('spread:buildProgress', sub); };
+      },
+    },
     getNotes: (params: any) => ipcRenderer.invoke('crm:getNotes', params),
     saveNote: (params: any) => ipcRenderer.invoke('crm:saveNote', params),
     deleteNote: (params: any) => ipcRenderer.invoke('crm:deleteNote', params),
@@ -1282,6 +1301,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       'crm:queueStatus',
       'crm:campaignDone',
       'crm:campaignAutoStopped',
+      'spread:buildProgress',
       'workflow:executed',
       'workflow:changed',
       'db:copyProgress',
