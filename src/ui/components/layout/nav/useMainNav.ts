@@ -3,6 +3,7 @@ import ipc from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { useEmployeeStore } from '@/store/employee/employeeStore';
 import { useFeatureVisibilityStore } from '@/store/app/featureVisibilityStore';
+import { useCRMStore } from '@/store/crm/crmStore';
 import { useErpPermissions } from '@/hooks/erp/useErpContext';
 import { hasUnseenSettingsTabs, markFeatureSeen, useFeatureSeen } from '@/lib/app/settingsSeenTabs';
 import { tr } from '../../../../shared/i18n';
@@ -27,6 +28,8 @@ export type MainNavEntry =
 export function useMainNav(): MainNavEntry[] {
   const view = useAppStore(s => s.view);
   const setView = useAppStore(s => s.setView);
+  const crmTab = useCRMStore(s => s.tab);
+  const setCrmTab = useCRMStore(s => s.setTab);
   const openPluginHub = useAppStore(s => s.openPluginHub);
   const crmRequestUnseenByAccount = useAppStore(s => s.crmRequestUnseenByAccount);
   const previewEmployeeId = useEmployeeStore(s => s.previewEmployeeId);
@@ -85,7 +88,9 @@ export function useMainNav(): MainNavEntry[] {
 
   if (featureVisibility.dashboard) entries.push({ kind: 'item', id: 'dashboard', icon: 'dashboard', label: tr('Dashboard'), active: view === 'dashboard', onSelect: go('dashboard') });
   if (featureVisibility.chat && hasPerm('chat')) entries.push({ kind: 'item', id: 'chat', icon: 'chat', label: tr('Chat'), active: view === 'chat', onSelect: go('chat') });
-  if (featureVisibility.crm && hasPerm('crm')) entries.push({ kind: 'item', id: 'crm', icon: 'crm', label: 'CRM', active: view === 'crm', onSelect: go('crm'), dot: hasNewCRMRequests || hasScanNewDot });
+  if (featureVisibility.crm && hasPerm('crm')) entries.push({ kind: 'item', id: 'crm', icon: 'crm', label: 'CRM', active: view === 'crm' && crmTab !== 'spread', onSelect: () => { if (crmTab === 'spread') setCrmTab('contacts'); setView('crm'); }, dot: hasNewCRMRequests || hasScanNewDot });
+  // Spread campaigns live in a CRM tab; a rail entry of their own so they are one click away (local / boss workspace only).
+  if (featureVisibility.crm && hasPerm('crm') && empMode !== 'employee') entries.push({ kind: 'item', id: 'spread', icon: 'spread', label: tr('Chiến dịch rải'), active: view === 'crm' && crmTab === 'spread', onSelect: () => { setCrmTab('spread'); setView('crm'); } });
   if (featureVisibility.fbservice) entries.push({ kind: 'item', id: 'fbservice', icon: 'facebook', label: 'FB Service', active: view === 'fbservice', onSelect: go('fbservice') });
   if (featureVisibility.analytics && hasPerm('analytics')) entries.push({ kind: 'item', id: 'analytics', icon: 'analytics', label: tr('Báo cáo'), active: view === 'analytics', onSelect: go('analytics') });
 
