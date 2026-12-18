@@ -811,6 +811,8 @@ declare global {
           addSender: (params: { id: number; zaloId: string }) => Promise<{ success: boolean; data?: { campaignId: number }; error?: string }>;
           removeSender: (params: { id: number; zaloId: string }) => Promise<{ success: boolean; error?: string }>;
           removeOptOut: (params: { globalId: string }) => Promise<{ success: boolean; error?: string }>;
+          /** New message for the people not sent yet (every sender that is still in the spread). */
+          updateMessage: (params: { id: number; template_message: string; opt_out_enabled: boolean; opt_out_line: string }) => Promise<{ success: boolean; error?: string }>;
           /** Progress of an audience list build; returns the unsubscribe function. */
           onBuildProgress: (cb: (p: { done: number; total: number }) => void) => () => void;
         };

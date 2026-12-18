@@ -476,6 +476,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       addSender: (params: any) => ipcRenderer.invoke('spread:addSender', params),
       removeSender: (params: any) => ipcRenderer.invoke('spread:removeSender', params),
       removeOptOut: (params: any) => ipcRenderer.invoke('spread:removeOptOut', params),
+      updateMessage: (params: any) => ipcRenderer.invoke('spread:updateMessage', params),
       /** Subscribe to list build progress; returns the unsubscribe function. */
       onBuildProgress: (cb: (p: { done: number; total: number }) => void) => {
         const sub = (_e: any, p: any) => cb(p);

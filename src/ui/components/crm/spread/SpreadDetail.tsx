@@ -10,6 +10,7 @@ import type { SpreadTarget } from '../../../../models/spread';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 import { supportsSpread } from './spreadAccounts';
+import SpreadEditMessageModal from './SpreadEditMessageModal';
 
 type StatusFilter = 'all' | 'pending' | 'sent' | 'failed' | 'skipped' | 'opted_out';
 
@@ -25,6 +26,7 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [senderFilter, setSenderFilter] = useState('all');
   const [visible, setVisible] = useState(PAGE);
+  const [editingMessage, setEditingMessage] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(async () => {
@@ -133,6 +135,9 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
             {campaign.status === 'active' ? tr('Đang chạy') : campaign.status === 'paused' ? tr('Tạm dừng') : tr('Hoàn thành')}
           </Badge>
           <div className="flex-1" />
+          {campaign.status !== 'done' && (
+            <Button variant="outline" size="sm" onClick={() => setEditingMessage(true)}>{tr('Sửa tin nhắn')}</Button>
+          )}
           {campaign.status === 'active' && (
             <Button variant="secondary" size="sm" leftIcon={<PauseIcon className="h-4 w-4" />} onClick={() => setStatus('paused')}>{tr('Tạm dừng')}</Button>
           )}
@@ -147,6 +152,13 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
         <p className="mt-1.5 text-11 text-muted-foreground tabular-nums">
           {trx('Bỏ qua {{skipped}} · Lỗi {{failed}} · Đã từ chối {{optedOut}}', { skipped, failed, optedOut })}
         </p>
+        <div className="mt-3 rounded-lg border border-border bg-background px-3 py-2">
+          <p className="mb-1 text-11 font-medium text-muted-foreground">{tr('Tin nhắn đang gửi')}</p>
+          <p className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs text-foreground">{campaign.template_message}</p>
+          {campaign.opt_out_enabled && campaign.opt_out_line && (
+            <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">{campaign.opt_out_line}</p>
+          )}
+        </div>
       </div>
 
       <div className="flex-shrink-0 p-5">
@@ -222,6 +234,9 @@ export default function SpreadDetail({ spreadId, onChanged }: { spreadId: number
           )}
         </div>
       </div>
+      {editingMessage && (
+        <SpreadEditMessageModal campaign={campaign} onClose={() => setEditingMessage(false)} onSaved={() => void load()} />
+      )}
     </div>
   );
 }

@@ -9395,6 +9395,28 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] setSpreadStatus: ${err.message}`); return []; }
     }
 
+    /**
+     * Changes the message of a spread: the spread row and every child that is not 'done' (the queue reads the child's
+     * template at send time, so the next sends use it; messages already sent stay as they were).
+     */
+    public updateSpreadMessage(id: number, template: string, optOutEnabled: boolean, optOutLine: string): boolean {
+        if (!this.initialized) return false;
+        try {
+            return this.transaction(() => {
+                const changed = this.runChanges(
+                    `UPDATE crm_spread_campaigns SET template_message=?, opt_out_enabled=?, opt_out_line=? WHERE id=?`,
+                    [template, optOutEnabled ? 1 : 0, optOutLine, id],
+                );
+                if (changed !== 1) return false;
+                this.run(
+                    `UPDATE crm_campaigns SET template_message=?, updated_at=? WHERE spread_id=? AND status<>'done'`,
+                    [withOptOutLine(template, optOutEnabled, optOutLine), Date.now(), id],
+                );
+                return true;
+            });
+        } catch (err: any) { Logger.error(`[DB] updateSpreadMessage: ${err.message}`); return false; }
+    }
+
     /** Child campaigns of a spread, one per sender account. */
     public getSpreadChildren(spreadId: number): Array<{ id: number; owner_zalo_id: string; status: string; auto_stop_reason: string; daily_send_limit: number }> {
         if (!this.initialized) return [];

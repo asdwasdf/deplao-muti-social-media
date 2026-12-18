@@ -108,6 +108,25 @@ export function registerSpreadIpc(): void {
         } catch (e: any) { return fail(e); }
     });
 
+    ipcMain.handle('spread:updateMessage', async (_e, p: { id: number; template_message: string; opt_out_enabled: boolean; opt_out_line: string }) => {
+        try {
+            const db = DatabaseService.getInstance();
+            const spread = db.getSpreadCampaign(Number(p?.id));
+            if (!spread) return { success: false, error: tr('Không tìm thấy chiến dịch') };
+            if (spread.status === 'done') return { success: false, error: tr('Chiến dịch đã hoàn thành, không sửa được tin nhắn') };
+            const template = String(p?.template_message ?? '');
+            if (!template.trim()) return { success: false, error: tr('Nội dung tin nhắn không được để trống') };
+            // Same rule as create: one plain message for everybody, no multi-block / random content
+            if (looksLikeJsonBlocks(template)) return { success: false, error: tr('Chiến dịch rải chỉ gửi một nội dung tin nhắn dạng chữ') };
+            if (!db.updateSpreadMessage(spread.id, template, !!p?.opt_out_enabled, String(p?.opt_out_line ?? ''))) {
+                return { success: false, error: tr('Không lưu được tin nhắn') };
+            }
+            db.save();
+            EventBroadcaster.emit('crm:campaignChanged', { action: 'message', spreadId: spread.id });
+            return { success: true };
+        } catch (e: any) { return fail(e); }
+    });
+
     ipcMain.handle('spread:setStatus', async (_e, { id, status }: { id: number; status: 'active' | 'paused' | 'done' }) => {
         try {
             const db = DatabaseService.getInstance();

@@ -2,19 +2,16 @@ import React, { useEffect, useMemo, useState } from 'react';
 import ipc from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
 import { useAppStore } from '@/store/app/appStore';
-import TemplateVarHelp from '@/components/crm/campaigns/TemplateVarHelp';
 import {
   Button, Checkbox, Dialog, DialogBody, DialogClose, DialogFooter, DialogHeader, DialogTitle,
-  FormField, Input, MultiSelect, NumberInput, Select, Textarea,
+  FormField, Input, MultiSelect, NumberInput, Select,
 } from '@/components/ui';
 import { DEFAULT_OPT_OUT_LINE } from '../../../../shared/crm/spread/optOut';
 import type { AudienceList } from '../../../../models/spread';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 import { supportsSpread } from './spreadAccounts';
-
-// Personalization is {name} only (spec): the message is otherwise the same for everybody
-const TEMPLATE_VARS = ['{name}'];
+import SpreadMessageFields from './SpreadMessageFields';
 
 interface Props {
   lists: AudienceList[];
@@ -47,7 +44,6 @@ export default function SpreadCreateModal({ lists, onClose, onCreated }: Props) 
     setSenderIds(zaloAccounts.filter(a => a.zalo_id !== list?.source_zalo_id).slice(0, 3).map(a => a.zalo_id));
   }, [listId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const insertVar = (v: string) => setMessage(m => m + v);
   const valid = !!name.trim() && !!list && !!message.trim() && senderIds.length > 0 && Number(dailyLimit) > 0;
 
   const submit = async () => {
@@ -101,27 +97,11 @@ export default function SpreadCreateModal({ lists, onClose, onCreated }: Props) 
             </Select>
           </FormField>
 
-          <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-medium text-muted-foreground">{tr('Nội dung tin nhắn')}</label>
-              <div className="flex items-center gap-1">
-                {TEMPLATE_VARS.map(v => (
-                  <button key={v} type="button" onClick={() => insertVar(v)}
-                    className="text-11 px-2 py-0.5 rounded-full border border-blue-500/30 text-blue-400 hover:bg-blue-500/15 font-mono transition-colors press">
-                    {v}
-                  </button>
-                ))}
-                <TemplateVarHelp channel="zalo" />
-              </div>
-            </div>
-            <Textarea rows={5} value={message} onChange={e => setMessage(e.target.value)}
-              placeholder={tr('Xin chào {name}, ...')} />
-          </div>
-
-          <div className="space-y-2">
-            <Checkbox checked={optOutEnabled} onCheckedChange={setOptOutEnabled} label={tr('Thêm câu từ chối')} />
-            {optOutEnabled && <Input value={optOutLine} onChange={e => setOptOutLine(e.target.value)} />}
-          </div>
+          <SpreadMessageFields
+            message={message} onMessage={setMessage}
+            optOutEnabled={optOutEnabled} onOptOutEnabled={setOptOutEnabled}
+            optOutLine={optOutLine} onOptOutLine={setOptOutLine}
+          />
 
           <FormField label={tr('Tài khoản gửi')}>
             <MultiSelect
