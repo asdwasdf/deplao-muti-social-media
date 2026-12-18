@@ -10,7 +10,7 @@ import { CloseIcon, DownloadIcon, EditIcon, GlobeIcon, PlusIcon, SearchIcon, Tra
 import ipc, { type ServiceProxyDto } from '@/lib/ipc';
 import { useAppStore } from '@/store/app/appStore';
 import { useFbServiceStore, useServiceRunning, type ProxyInput } from './fbServiceStore';
-import { STOPPED_HINT, isSameProxy, proxyTestBadge, toneVariant, validateProxyForm } from './fbServiceView';
+import { STOPPED_HINT, isSameProxy, proxyTestBadge, toneVariant, validateProxyForm } from './fbServiceHelpers';
 
 const TYPES: ServiceProxyDto['type'][] = ['http', 'https', 'socks4', 'socks5'];
 

@@ -20,7 +20,7 @@ import ServiceStatusBar, { StatusDot } from './ServiceStatusBar';
 import { useFbServiceStore } from './fbServiceStore';
 import {
   batchTotals, flowName, flowsNeedingAccount, jobBadge, statusBadge, toneVariant, type JobStatus,
-} from './fbServiceView';
+} from './fbServiceHelpers';
 
 type TabId = 'overview' | 'seeding' | 'proxy' | 'autocomment';
 

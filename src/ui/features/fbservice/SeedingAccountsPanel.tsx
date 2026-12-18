@@ -12,7 +12,7 @@ import type { AutoCommentQuotaView } from '../autocomment/limitView';
 import { useFbServiceStore, useServiceRunning } from './fbServiceStore';
 import {
   STOPPED_HINT, formatAgo, healthBadge, initials, loginStageText, parseLimitInput, proxyLabel, toneVariant,
-} from './fbServiceView';
+} from './fbServiceHelpers';
 
 type Filter = 'all' | 'healthy' | 'attention';
 

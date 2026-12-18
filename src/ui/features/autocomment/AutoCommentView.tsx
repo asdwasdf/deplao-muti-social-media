@@ -31,7 +31,7 @@ import type { AutoCommentLimitsDto } from '@/lib/ipc';
 import { useFbServiceStore, useServiceRunning } from '../fbservice/fbServiceStore';
 import {
   STOPPED_HINT, flowQuotaLine, healthBadge, jobBadge, toneVariant, type AutoCommentConfig,
-} from '../fbservice/fbServiceView';
+} from '../fbservice/fbServiceHelpers';
 import { NickAvatar } from '../fbservice/SeedingAccountsPanel';
 
 interface TemplateAttachment {

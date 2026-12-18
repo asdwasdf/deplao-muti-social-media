@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { Button } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { useFbServiceStore } from './fbServiceStore';
-import { statusBadge, type Tone } from './fbServiceView';
+import { statusBadge, type Tone } from './fbServiceHelpers';
 
 const DOT: Record<Tone, string> = {
   green: 'bg-success',

@@ -13,7 +13,7 @@ import {
   proxyTestBadge,
   statusBadge,
   validateProxyForm,
-} from '../ui/features/fbservice/fbServiceView';
+} from '../ui/features/fbservice/fbServiceHelpers';
 
 const at = (h: number, m = 0) => new Date(2026, 11, 16, h, m).getTime();
 

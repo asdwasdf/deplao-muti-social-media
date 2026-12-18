@@ -18,7 +18,7 @@ import ipc, {
 import { useAppStore } from '@/store/app/appStore';
 import type { AutoCommentQuotaView } from '../autocomment/limitView';
 import { loadSeedingAccounts } from '../autocomment/loadAccounts';
-import { STOPPED_HINT, canAct, eventRefreshTargets, type AutoCommentConfig, type ProxyTestResult } from './fbServiceView';
+import { STOPPED_HINT, canAct, eventRefreshTargets, type AutoCommentConfig, type ProxyTestResult } from './fbServiceHelpers';
 
 export interface LoginAttempt {
   attemptId: string | null;
