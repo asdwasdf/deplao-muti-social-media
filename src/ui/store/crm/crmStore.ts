@@ -79,7 +79,7 @@ export interface CRMContact {
   info_refreshed_at?: number;
 }
 
-export type CRMTabView = 'contacts' | 'campaigns' | 'history' | 'groups' | 'search' | 'requests' | 'spread';
+export type CRMTabView = 'contacts' | 'campaigns' | 'history' | 'groups' | 'search' | 'requests' | 'spread' | 'lookup';
 
 export type ContactTypeFilter = 'friend' | 'group' | 'non_friend' | 'has_phone' | 'has_notes';
 

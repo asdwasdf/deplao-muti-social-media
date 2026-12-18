@@ -1,7 +1,8 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
 import DataAccessor, { isReadFailure } from '@/lib/data/DataAccessor';
 import ipc, { buildZaloAuth } from '@/lib/ipc';
 import { useAccountStore } from '@/store/accounts/accountStore';
+import { useCRMStore } from '@/store/crm/crmStore';
 import { useAppStore, LabelData } from '@/store/app/appStore';
 import { useEmployeeResync } from '@/hooks/accounts/useEmployeeResync';
 import { readOutcome } from '@/lib/crm/loadFailure';
@@ -19,6 +20,16 @@ import {
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
 import { Textarea } from '@/components/ui';
+import {
+  normalizeVnPhone, readPhoneSheet, buildLookupExportRows, getLookupsToday, addLookupToday,
+  type PhoneLookupResult, type PhoneSheet,
+} from '@/lib/crm/zaloPhoneLookupFile';
+
+/** Default cap of Zalo phone lookups per account per day (the app's own safe range is 100-200). */
+const DEFAULT_DAILY_CAP = 100;
+/** Consecutive Zalo errors after which an account is left out of this run (likely out of lookups). */
+const MAX_ACCOUNT_ERRORS = 3;
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -27,6 +38,9 @@ export interface ContactToAdd {
   displayName: string;
   avatar: string;
   phone?: string;
+  /** Zalo account that looked the number up. A Zalo uid is only valid for the account that sees it, so the contact is
+   *  saved in that account's CRM; unset = the modal's account. */
+  ownerId?: string;
 }
 
 type InputMode = 'list' | 'phones';
@@ -68,6 +82,26 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
   const [notOnWhatsApp, setNotOnWhatsApp] = useState<string[]>([]);
   const [resolveProgress, setResolveProgress] = useState<{ current: number; total: number } | null>(null);
   const stopRef = useRef(false);
+
+  // ── Zalo bulk lookup: source file, results, accounts used, daily cap ─────
+  const [sourceSheet, setSourceSheet] = useState<(PhoneSheet & { fileName: string; phoneCount: number }) | null>(null);
+  const [lookupResults, setLookupResults] = useState<PhoneLookupResult[]>([]);
+  const allAccounts = useAccountStore(s => s.accounts);
+  const zaloAccounts = useMemo(
+    () => allAccounts.filter(a => a.channel === CHANNEL.ZALO && a.isConnected !== false),
+    [allAccounts],
+  );
+  const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
+  const [dailyCap, setDailyCap] = useState(DEFAULT_DAILY_CAP);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setSelectedAccountIds(prev => {
+      const still = prev.filter(id => zaloAccounts.some(a => a.zalo_id === id));
+      if (still.length > 0) return still;
+      const own = zaloAccounts.find(a => a.zalo_id === accountId) || zaloAccounts[0];
+      return own ? [own.zalo_id] : [];
+    });
+  }, [zaloAccounts, accountId]);
 
   // ── Tag options ──────────────────────────────────────────────────────────
   const [tagTab, setTagTab] = useState<TagTab>('none');
@@ -135,7 +169,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
     const lines = phoneInput.split(/[\n,;]+/).map(s => s.trim().replace(/\s+/g, ''));
     // WhatsApp: international digits with the country code, never rewritten to the Vietnamese local form
     if (isWhatsApp) return [...new Set(lines.map(waPhoneDigits).filter(s => isValidCampaignPhone(s, 'whatsapp')))];
-    return lines.filter(s => /^(\+84|0)\d{8,10}$/.test(s));
+    return [...new Set(lines.map(normalizeVnPhone).filter((s): s is string => !!s))];
   }, [phoneInput, isWhatsApp]);
 
   // ── WhatsApp: check the numbers on WhatsApp in batches (isOnWhatsApp), keep the ones that have an account ──
@@ -172,7 +206,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
     else if (found.length === 0) showNotification(tr('Không có số nào dùng WhatsApp'), 'info');
   }, [parsePhones, accountId, showNotification]);
 
-  // ── Resolve phone numbers → user info via Zalo API ───────────────────────
+  // ── Resolve phone numbers → user info: CRM first (free), then Zalo spread over the chosen accounts ──
   const handleResolvePhones = useCallback(async () => {
     if (isWhatsApp) { await handleCheckWhatsApp(); return; }
     const phones = parsePhones();
@@ -180,70 +214,163 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
       showNotification(tr('Không tìm thấy SĐT hợp lệ nào'), 'info');
       return;
     }
-    const acc = getActiveAccount();
-    if (!acc) return;
-    const auth = buildZaloAuth(acc);
+    // Accounts to look up with; without a connected Zalo account in the list, fall back to the active account as before
+    let accounts = zaloAccounts.filter(a => selectedAccountIds.includes(a.zalo_id));
+    if (accounts.length === 0) {
+      const active = getActiveAccount();
+      if (zaloAccounts.length > 0 || !active) {
+        showNotification(tr('Chọn ít nhất 1 tài khoản Zalo để tra cứu'), 'info');
+        return;
+      }
+      accounts = [active];
+    }
+    const cap = Math.max(1, dailyCap || DEFAULT_DAILY_CAP);
+    const errors = new Map<string, number>(accounts.map(a => [a.zalo_id, 0]));
+    const usable = (id: string) => (errors.get(id) || 0) < MAX_ACCOUNT_ERRORS && getLookupsToday(id) < cap;
+    let turn = 0;
+    /** Next usable account, round robin, other than `skip` (an account that just failed this number). */
+    const pickAccount = (skip?: string) => {
+      for (let k = 0; k < accounts.length; k++) {
+        const a = accounts[(turn + k) % accounts.length];
+        if (a.zalo_id !== skip && usable(a.zalo_id)) { turn = (turn + k + 1) % accounts.length; return a; }
+      }
+      return null;
+    };
 
     setResolving(true);
     setResolveProgress({ current: 0, total: phones.length });
     stopRef.current = false;
-    const results: ContactToAdd[] = [];
+    const results = new Map<string, PhoneLookupResult>(phones.map(p => [p, { phone: p, status: 'pending' as const }]));
+    const found: ContactToAdd[] = [];
+    let outOfLookups = false;
 
     for (let i = 0; i < phones.length; i++) {
       if (stopRef.current) break;
+      const phone = phones[i];
       setResolveProgress({ current: i + 1, total: phones.length });
+
+      // 1. Already in CRM: no Zalo lookup spent (the DB also matches on the last 7 digits, so check the whole number)
       try {
-        const res = await ipc.zalo?.findUser({ auth, phone: phones[i] });
-        const user = res?.response;
-        if (user?.uid) {
-          // Try to get more info
-          try {
-            const infoRes = await ipc.zalo?.getUserInfo({ auth, userId: user.uid });
-            const profile = infoRes?.response?.changed_profiles?.[user.uid];
-            const extracted = profile ? extractUserProfile(profile) : null;
-            results.push({
-              contactId: user.uid,
-              displayName: extracted?.displayName || profile?.displayName || user.display_name || user.zalo_name || user.uid,
-              avatar: extracted?.avatar || profile?.avatar || user.avatar || '',
-              phone: phones[i],
-            });
-            // Pre-save gender/birthday so they appear in CRM right away
-            if (extracted && (extracted.gender !== null || extracted.birthday)) {
-              DataAccessor.updateContactProfile({
-                zaloId: accountId,
-                contactId: user.uid,
-                displayName: extracted.displayName,
-                avatarUrl: extracted.avatar,
-                phone: phones[i],
-                gender: extracted.gender,
-                birthday: extracted.birthday,
-              }).catch(() => {});
-            }
-          } catch {
-            results.push({
-              contactId: user.uid,
-              displayName: user.display_name || user.zalo_name || user.uid,
-              avatar: user.avatar || '',
-              phone: phones[i],
-            });
-          }
+        const db: any = await DataAccessor.searchContactByPhone({ zaloId: accountId, phone });
+        const c = db?.contact;
+        if (c?.contact_id && normalizeVnPhone(c.phone) === phone) {
+          results.set(phone, {
+            phone, status: 'saved', uid: String(c.contact_id), name: c.display_name || '', avatar: c.avatar_url || '',
+            gender: c.gender ?? null, birthday: c.birthday || null,
+            account: zaloAccounts.find(a => a.zalo_id === accountId)?.full_name || accountId,
+          });
+          found.push({ contactId: String(c.contact_id), displayName: c.display_name || String(c.contact_id), avatar: c.avatar_url || '', phone });
+          continue;
         }
-        // Delay to avoid rate limiting
-        if (i < phones.length - 1) {
-          await new Promise(r => setTimeout(r, 500));
+      } catch { /* CRM read failed: look it up on Zalo */ }
+
+      // 2. Zalo: one try, and a second one on another account when the first fails
+      let failedOn: string | undefined;
+      let lastError = '';
+      let done = false;
+      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        const acc = pickAccount(failedOn);
+        if (!acc) break;
+        const auth = buildZaloAuth(acc, acc.zalo_id);
+        addLookupToday(acc.zalo_id);
+        let res: any;
+        try { res = await ipc.zalo?.findUser({ auth, phone }); } catch (err: any) { res = { success: false, error: err?.message }; }
+        if (!res?.success) {
+          errors.set(acc.zalo_id, (errors.get(acc.zalo_id) || 0) + 1);
+          failedOn = acc.zalo_id;
+          lastError = res?.error || tr('Không rõ');
+          await sleep(500);
+          continue;
         }
-      } catch {
-        // Skip failed numbers
+        errors.set(acc.zalo_id, 0);
+        done = true;
+        const user = res.response;
+        const accountName = acc.full_name || acc.zalo_id;
+        if (!user?.uid) {
+          results.set(phone, { phone, status: 'not_found', account: accountName });
+          break;
+        }
+        let profile: any = null;
+        try {
+          const infoRes = await ipc.zalo?.getUserInfo({ auth, userId: user.uid });
+          profile = infoRes?.response?.changed_profiles?.[user.uid] || null;
+        } catch { /* profile is best-effort */ }
+        const extracted = profile ? extractUserProfile(profile) : null;
+        const name = extracted?.displayName || user.display_name || user.zalo_name || String(user.uid);
+        const avatar = extracted?.avatar || user.avatar || '';
+        results.set(phone, {
+          phone, status: 'found', uid: String(user.uid), name, avatar,
+          gender: extracted?.gender ?? null, birthday: extracted?.birthday ?? null, account: accountName,
+        });
+        found.push({ contactId: String(user.uid), displayName: name, avatar, phone, ownerId: acc.zalo_id });
+        // Pre-save gender/birthday so they appear in CRM right away (in the CRM of the account that found the number)
+        if (extracted && (extracted.gender !== null || extracted.birthday)) {
+          DataAccessor.updateContactProfile({
+            zaloId: acc.zalo_id, contactId: String(user.uid), displayName: name, avatarUrl: avatar, phone,
+            gender: extracted.gender, birthday: extracted.birthday,
+          }).catch(() => {});
+        }
       }
+      if (!done && lastError) results.set(phone, { phone, status: 'error', error: lastError });
+      if (!done && !accounts.some(a => usable(a.zalo_id))) { outOfLookups = true; break; }
+      // Delay to avoid rate limiting
+      if (i < phones.length - 1) await sleep(500);
     }
 
-    setResolvedContacts(results);
+    const list = [...results.values()];
+    setLookupResults(list);
+    setResolvedContacts(found);
     setResolving(false);
     setResolveProgress(null);
-    if (results.length === 0) {
+    const pending = list.filter(r => r.status === 'pending').length;
+    if (outOfLookups) {
+      showNotification(tr('Các tài khoản đã hết lượt tra hôm nay hoặc bị Zalo chặn. Còn {{count}} số chưa tra: xuất Excel để tra tiếp sau.', { count: pending }), 'error');
+    } else if (found.length === 0) {
       showNotification(tr('Không tìm thấy người dùng nào từ danh sách SĐT'), 'info');
     }
-  }, [parsePhones, getActiveAccount, showNotification, isWhatsApp, handleCheckWhatsApp]);
+  }, [parsePhones, getActiveAccount, showNotification, isWhatsApp, handleCheckWhatsApp, zaloAccounts, selectedAccountIds, dailyCap, accountId]);
+
+  // ── Excel / CSV file → phone list ────────────────────────────────────────
+  const handlePickFile = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const XLSX = await import('xlsx');
+      const sheet = readPhoneSheet(XLSX, await file.arrayBuffer());
+      setSourceSheet({ headers: sheet.headers, rows: sheet.rows, phoneCol: sheet.phoneCol, fileName: file.name, phoneCount: sheet.phones.length });
+      setPhoneInput(sheet.phones.join('\n'));
+    } catch (err: any) {
+      showNotification(tr('Không đọc được file: {{v1}}', { v1: err?.message || tr('Không rõ') }), 'error');
+    }
+  }, [showNotification]);
+
+  // ── Results → Excel (the original rows + the Zalo columns) ───────────────
+  const handleExportResults = useCallback(async () => {
+    try {
+      const XLSX = await import('xlsx');
+      const sheet = XLSX.utils.json_to_sheet(buildLookupExportRows(lookupResults, sourceSheet));
+      const book = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(book, sheet, tr('Tra cứu Zalo'));
+      const buffer = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
+      const url = URL.createObjectURL(new Blob([buffer], { type: 'application/octet-stream' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `tra_cuu_zalo_${new Date().toISOString().slice(0, 10)}.xlsx`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err: any) {
+      showNotification(tr('Lỗi: {{v1}}', { v1: err?.message || tr('Không rõ') }), 'error');
+    }
+  }, [lookupResults, sourceSheet, showNotification]);
+
+  const lookupSummary = useMemo(() => {
+    const count = (st: PhoneLookupResult['status']) => lookupResults.filter(r => r.status === st).length;
+    return { found: count('found'), saved: count('saved'), notFound: count('not_found'), error: count('error'), pending: count('pending') };
+  }, [lookupResults]);
+  const hasLookup = lookupResults.length > 0 || resolvedContacts.length > 0;
 
   // ── Remove a resolved contact ────────────────────────────────────────────
   const removeResolved = (contactId: string) => {
@@ -262,7 +389,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
         setProcessProgress({ current: i + 1, total: finalContacts.length });
         const c = finalContacts[i];
         await DataAccessor.updateContactProfile({
-          zaloId: accountId,
+          zaloId: c.ownerId || accountId,
           contactId: c.contactId,
           displayName: c.displayName || c.contactId,
           avatarUrl: c.avatar || '',
@@ -271,24 +398,27 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
         });
       }
 
+      // Labels belong to the modal's account: only its own contacts get them (a uid of another account means nothing here)
+      const ownContacts = finalContacts.filter(c => !c.ownerId || c.ownerId === accountId);
+
       // 2. Assign local labels if selected (bulk transaction)
-      if (tagTab === 'local' && selectedLocalLabelIds.length > 0) {
+      if (tagTab === 'local' && selectedLocalLabelIds.length > 0 && ownContacts.length > 0) {
         await DataAccessor.bulkAssignLocalLabelToThread({
           zaloId: accountId,
           labelIds: selectedLocalLabelIds,
-          threadIds: finalContacts.map(c => c.contactId),
+          threadIds: ownContacts.map(c => c.contactId),
         });
         window.dispatchEvent(new CustomEvent('local-labels-changed', { detail: { zaloId: accountId } }));
       }
 
       // 3. Assign Zalo labels if selected — batch in chunks to avoid API limit
-      if (tagTab === CHANNEL.ZALO && selectedZaloLabelIds.length > 0) {
+      if (tagTab === CHANNEL.ZALO && selectedZaloLabelIds.length > 0 && ownContacts.length > 0) {
         try {
           const acc = getActiveAccount();
           if (acc) {
             const auth = buildZaloAuth(acc, accountId);
             const BATCH_SIZE = 50;
-            const contactIds = finalContacts.map(c => c.contactId);
+            const contactIds = ownContacts.map(c => c.contactId);
 
             // Process in batches to avoid Zalo API limit
             for (let i = 0; i < contactIds.length; i += BATCH_SIZE) {
@@ -335,7 +465,9 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
 
       showNotification(tr('Đã thêm {{count}} liên hệ vào CRM', { count: finalContacts.length }), 'success');
       // Trigger contacts list refresh in CRMPage
-      window.dispatchEvent(new CustomEvent('crm-contacts-changed', { detail: { zaloId: accountId } }));
+      for (const owner of new Set(finalContacts.map(c => c.ownerId || accountId))) {
+        window.dispatchEvent(new CustomEvent('crm-contacts-changed', { detail: { zaloId: owner } }));
+      }
       onDone?.(finalContacts.length);
       onClose();
     } catch (err: any) {
@@ -376,11 +508,77 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
 
           {/* ── Phone input mode ───────────────────────────────────────────── */}
-          {inputMode === 'phones' && resolvedContacts.length === 0 && (
+          {inputMode === 'phones' && !hasLookup && (
             <div>
               {isWhatsApp
                 ? <div className="text-muted-foreground text-xs">{tr('Nhập số có mã nước, ví dụ 84901234567. Số nào không dùng WhatsApp sẽ được báo và không thêm vào.')}</div>
                 : <div className="text-red-400 text-xs">{tr('Zalo hạn chế bạn tìm kiếm SĐT theo ngày để tránh trục lợi từ tính năng tìm kiếm, nên nhập tối đa 30 số 1 giờ và không quá 100-200 số 1 ngày để hoạt động an toàn.')}</div>}
+              {!isWhatsApp && isZaloAccount && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {tr('Danh sách lớn, cần tra trong nhiều ngày?')}{' '}
+                  <button className="text-primary hover:underline" disabled={resolving}
+                    onClick={() => { useCRMStore.getState().setTab('lookup'); onClose(); }}>
+                    {tr('Chạy nền ở tab Tra SĐT →')}
+                  </button>
+                </p>
+              )}
+              {!isWhatsApp && (
+                <div className="mt-3 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <input ref={fileInputRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handlePickFile} />
+                    <Button variant="secondary" size="sm" disabled={resolving} onClick={() => fileInputRef.current?.click()}>
+                      {tr('Tải file Excel / CSV')}
+                    </Button>
+                    {sourceSheet && (
+                      <span className="text-xs text-muted-foreground truncate flex-1 min-w-0">
+                        {tr('{{file}}: {{rows}} dòng, {{phones}} SĐT (cột "{{col}}")', {
+                          file: sourceSheet.fileName, rows: sourceSheet.rows.length, phones: sourceSheet.phoneCount,
+                          col: sourceSheet.headers[sourceSheet.phoneCol],
+                        })}
+                        <button onClick={() => { setSourceSheet(null); setPhoneInput(''); }}
+                          className="ml-1.5 text-muted-foreground hover:text-red-400" disabled={resolving}>×</button>
+                      </span>
+                    )}
+                  </div>
+                  {zaloAccounts.length > 0 && (
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-xs text-muted-foreground">{tr('Tra bằng tài khoản Zalo (chia đều các số)')}</span>
+                        <label className="text-xs text-muted-foreground flex items-center gap-1">
+                          {tr('Tối đa / tài khoản / ngày')}
+                          <input type="number" min={1} value={dailyCap} disabled={resolving}
+                            onChange={e => setDailyCap(Math.max(1, Number(e.target.value) || 1))}
+                            className="w-16 rounded-md border border-border bg-transparent px-1.5 py-0.5 text-xs text-foreground" />
+                        </label>
+                      </div>
+                      <div className="max-h-28 overflow-y-auto border border-border rounded-xl divide-y divide-border/50">
+                        {zaloAccounts.map(a => {
+                          const used = getLookupsToday(a.zalo_id);
+                          const checked = selectedAccountIds.includes(a.zalo_id);
+                          return (
+                            <label key={a.zalo_id} className="flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer hover:bg-muted">
+                              <input type="checkbox" checked={checked} disabled={resolving}
+                                onChange={() => setSelectedAccountIds(prev => checked ? prev.filter(x => x !== a.zalo_id) : [...prev, a.zalo_id])} />
+                              <span className="flex-1 truncate text-foreground">{a.full_name || a.display_name || a.zalo_id}</span>
+                              <span className={`text-11 ${used >= dailyCap ? 'text-red-400' : 'text-muted-foreground'}`}>
+                                {tr('Hôm nay {{used}}/{{cap}}', { used, cap: dailyCap })}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      {selectedAccountIds.length > 0 && phoneCount > 0 && (
+                        <p className="text-11 text-muted-foreground mt-1">
+                          {tr('Còn tra được khoảng {{left}} số hôm nay (số đã có trong CRM không tốn lượt).', {
+                            left: zaloAccounts.filter(a => selectedAccountIds.includes(a.zalo_id))
+                              .reduce((sum, a) => sum + Math.max(0, dailyCap - getLookupsToday(a.zalo_id)), 0),
+                          })}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               <label className="text-xs text-muted-foreground mb-1.5 block mt-2">
                 {trx('Nhập danh sách SĐT <0>(mỗi dòng 1 số, hoặc cách nhau bởi dấu phẩy)</0>', { 0: <span className="text-muted-foreground" /> })}
               </label>
@@ -424,14 +622,28 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
           )}
 
           {/* ── Resolved contacts preview ──────────────────────────────────── */}
-          {inputMode === 'phones' && resolvedContacts.length > 0 && (
+          {inputMode === 'phones' && hasLookup && (
             <div>
+              {!isWhatsApp && lookupResults.length > 0 && (
+                <div className="mb-3 rounded-xl border border-border bg-muted/40 px-3 py-2 text-xs space-y-1.5">
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-muted-foreground">
+                    <span>{trx('Tìm thấy <0>{{v1}}</0>', { 0: <span className="text-green-400 font-medium" />, v1: lookupSummary.found })}</span>
+                    <span>{trx('Có sẵn CRM <0>{{v1}}</0>', { 0: <span className="text-foreground font-medium" />, v1: lookupSummary.saved })}</span>
+                    <span>{trx('Không có Zalo / ẩn <0>{{v1}}</0>', { 0: <span className="text-foreground font-medium" />, v1: lookupSummary.notFound })}</span>
+                    {lookupSummary.error > 0 && <span>{trx('Lỗi <0>{{v1}}</0>', { 0: <span className="text-red-400 font-medium" />, v1: lookupSummary.error })}</span>}
+                    {lookupSummary.pending > 0 && <span>{trx('Chưa tra <0>{{v1}}</0>', { 0: <span className="text-amber-400 font-medium" />, v1: lookupSummary.pending })}</span>}
+                  </div>
+                  <Button variant="secondary" size="sm" onClick={handleExportResults}>
+                    {sourceSheet ? tr('Xuất Excel (file gốc + thông tin Zalo)') : tr('Xuất Excel kết quả')}
+                  </Button>
+                </div>
+              )}
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs text-muted-foreground">
                   {trx('Tìm thấy <0>{{count}}</0> người dùng', { 0: <span className="text-green-400 font-medium" />, count: resolvedContacts.length })}
                 </span>
                 <button
-                  onClick={() => { setResolvedContacts([]); setNotOnWhatsApp([]); }}
+                  onClick={() => { setResolvedContacts([]); setNotOnWhatsApp([]); setLookupResults([]); }}
                   className="text-xs text-muted-foreground hover:text-foreground/80 transition-colors">
                   {tr('← Nhập lại')}
                 </button>
@@ -444,7 +656,10 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
                       : <div className="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center text-white text-xs font-bold flex-shrink-0">{(c.displayName || '?').charAt(0).toUpperCase()}</div>}
                     <div className="flex-1 min-w-0">
                       <p className="text-sm text-foreground truncate">{c.displayName}</p>
-                      {c.phone && <p className="text-11 text-muted-foreground">{isWhatsApp ? displayCampaignPhone(c.phone, 'whatsapp') : c.phone}</p>}
+                      {c.phone && <p className="text-11 text-muted-foreground">{isWhatsApp ? displayCampaignPhone(c.phone, 'whatsapp') : c.phone}
+                        {c.ownerId && c.ownerId !== accountId && (
+                          <> · {tr('lưu vào CRM của {{v1}}', { v1: zaloAccounts.find(a => a.zalo_id === c.ownerId)?.full_name || c.ownerId })}</>
+                        )}</p>}
                     </div>
                     <button onClick={() => removeResolved(c.contactId)}
                       className="text-muted-foreground hover:text-red-400 transition-colors flex-shrink-0 p-0.5">
@@ -612,7 +827,7 @@ export default function AddToContactsModal({ contacts, zaloId: overrideZaloId, o
           </Button>
 
           {/* Phone mode: "Tra cứu" (Look up) button */}
-          {inputMode === 'phones' && resolvedContacts.length === 0 && (
+          {inputMode === 'phones' && !hasLookup && (
             <Button
               onClick={handleResolvePhones}
               disabled={resolving || phoneCount === 0}

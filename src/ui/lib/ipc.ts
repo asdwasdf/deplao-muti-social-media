@@ -11,6 +11,7 @@ import type { GeoPoint } from '../../shared/maps/googleMapsLink';
 import { useAppStore } from '../store/app/appStore';
 import type { TelegramForumTopicContext } from '../../models/telegram/telegram';
 import type { ContactsInfoRefreshResult } from '../../models/chat/contact';
+import type { PhoneLookupJobSummary, PhoneLookupItemRow, PhoneLookupAccountState } from '../../shared/crm/phoneLookupRules';
 import type { AudienceList as SpreadAudienceList, AudienceMember as SpreadAudienceMember, SpreadCampaign as SpreadCampaignDto, SpreadTarget as SpreadTargetDto } from '../../models/spread';
 import type {
   TelegramCallHistoryItem, TelegramChatSettings, TelegramContactItem, TelegramCreateChannelResult, TelegramMissingInvitee,
@@ -799,6 +800,16 @@ declare global {
         setLocalLabelOrder: (params: { id: number; order: number }) => Promise<{ success: boolean; error?: string }>;
       };
       crm: {
+        phoneLookup: {
+          create: (params: { name: string; accountIds: string[]; dailyCap: number; delaySec: number; headers: string[]; phoneCol: number; rows: unknown[][] }) => Promise<{ success: boolean; data?: { id: number }; error?: string }>;
+          list: () => Promise<{ success: boolean; data?: PhoneLookupJobSummary[]; error?: string }>;
+          accountStates: (params: { zaloIds: string[] }) => Promise<{ success: boolean; data?: PhoneLookupAccountState[]; error?: string }>;
+          update: (params: { id: number; status?: 'active' | 'paused'; accountIds?: string[]; dailyCap?: number; delaySec?: number }) => Promise<{ success: boolean; error?: string }>;
+          retryErrors: (params: { id: number }) => Promise<{ success: boolean; data?: { count: number }; error?: string }>;
+          export: (params: { id: number }) => Promise<{ success: boolean; data?: { headers: string[]; phoneCol: number; items: PhoneLookupItemRow[] }; error?: string }>;
+          delete: (params: { id: number }) => Promise<{ success: boolean; error?: string }>;
+          onChanged: (cb: (p: { jobId: number }) => void) => () => void;
+        };
         spread: {
           buildList: (params: { sourceZaloId: string; groupIds: string[]; name: string; excludeAdmins: boolean; listId?: number }) => Promise<{ success: boolean; data?: { listId: number; added: number; total: number; skipped: number }; error?: string }>;
           getLists: () => Promise<{ success: boolean; data?: SpreadAudienceList[]; error?: string }>;

@@ -1541,6 +1541,47 @@ class DatabaseService {
             );
         `);
 
+        // Background phone lookup jobs (CRM → Tra SĐT): numbers from an Excel file, looked up little by little on several Zalo accounts
+        this.exec(`
+            CREATE TABLE IF NOT EXISTS crm_phone_lookup_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                account_ids TEXT NOT NULL DEFAULT '[]',
+                daily_cap INTEGER NOT NULL DEFAULT 100,
+                delay_sec INTEGER NOT NULL DEFAULT 120,
+                status TEXT NOT NULL DEFAULT 'active',
+                headers TEXT NOT NULL DEFAULT '[]',
+                phone_col INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS crm_phone_lookup_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id INTEGER NOT NULL,
+                row_index INTEGER NOT NULL DEFAULT 0,
+                phone TEXT NOT NULL DEFAULT '',
+                row_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                owner_zalo_id TEXT NOT NULL DEFAULT '',
+                uid TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                avatar TEXT NOT NULL DEFAULT '',
+                gender INTEGER DEFAULT NULL,
+                birthday TEXT NOT NULL DEFAULT '',
+                error TEXT NOT NULL DEFAULT '',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                looked_up_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_crm_phone_lookup_items_job ON crm_phone_lookup_items(job_id, status);
+            CREATE INDEX IF NOT EXISTS idx_crm_phone_lookup_items_phone ON crm_phone_lookup_items(job_id, phone);
+            CREATE TABLE IF NOT EXISTS crm_phone_lookup_usage (
+                zalo_id TEXT NOT NULL,
+                day TEXT NOT NULL,
+                count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (zalo_id, day)
+            );
+        `);
+
         this.exec(`
             CREATE TABLE IF NOT EXISTS crm_send_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

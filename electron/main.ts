@@ -13,6 +13,7 @@ import { registerDatabaseIpc } from './ipc/database/databaseIpc';
 import { registerFileIpc } from './ipc/file/fileIpc';
 import { registerCRMIpc } from './ipc/crm/crmIpc';
 import { registerSpreadIpc } from './ipc/crm/spreadIpc';
+import { registerPhoneLookupIpc } from './ipc/crm/phoneLookupIpc';
 import { registerWorkflowIpc } from './ipc/workflow/workflowIpc';
 import { registerIntegrationIpc } from './ipc/integrations/integrationIpc';
 import { registerMapsIpc } from './ipc/maps/mapsIpc';
@@ -1651,6 +1652,7 @@ app.whenReady().then(async () => {
   registerFileIpc();
   registerCRMIpc();
   registerSpreadIpc();
+  registerPhoneLookupIpc();
   registerWorkflowIpc();
   registerIntegrationIpc();
   registerMapsIpc();
@@ -1775,6 +1777,11 @@ app.whenReady().then(async () => {
   }, 30_000).unref();
   // Resume any active CRM campaigns after restart
   setTimeout(() => CRMQueueService.getInstance().resumeActiveCampaigns(), 3000);
+  // Background phone lookup jobs (CRM → Tra SĐT): after the Zalo accounts have had time to reconnect
+  setTimeout(() => {
+    try { require('../src/services/crm/PhoneLookupJobService').default.getInstance().start(); }
+    catch (err: any) { console.error('[main] PhoneLookupJobService start error:', err.message); }
+  }, 5000);
   // Initialize ERP Calendar reminders scheduler
   setTimeout(() => {
     try {

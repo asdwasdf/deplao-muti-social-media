@@ -1,4 +1,5 @@
 import { ipcMain } from 'electron';
+import PhoneLookupJobService from '../../../src/services/crm/PhoneLookupJobService';
 import ZaloService from '../../../src/services/zalo/ZaloService';
 import WorkflowEngineService from '../../../src/services/workflow/WorkflowEngineService';
 import ConnectionManager from '../../../src/utils/connection/ConnectionManager';
@@ -376,9 +377,11 @@ export function registerZaloIpc() {
     // ─── Friends ───────────────────────────────────────────────────────────
     wrap('zalo:getFriends', (s) => s.getAllFriends());
 
-    wrap('zalo:findUser', (s, p) =>
-        s.findUser(p.phone || p.username)
-    );
+    wrap('zalo:findUser', async (s, p) => {
+        // Every lookup by phone uses the account's daily Zalo quota: counted for the CRM phone lookup jobs (Tra SĐT)
+        try { return await s.findUser(p.phone || p.username); }
+        finally { PhoneLookupJobService.recordUsage(s.getZaloId()); }
+    });
 
     wrap('zalo:getUserInfo', (s, p) =>
         s.getUserInfo(p.userId)

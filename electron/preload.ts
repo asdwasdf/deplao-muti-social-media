@@ -464,6 +464,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ─── CRM ─────────────────────────────────────────────────────────
   crm: {
+    phoneLookup: {
+      create: (params: any) => ipcRenderer.invoke('phoneLookup:create', params),
+      list: () => ipcRenderer.invoke('phoneLookup:list'),
+      accountStates: (params: any) => ipcRenderer.invoke('phoneLookup:accountStates', params),
+      update: (params: any) => ipcRenderer.invoke('phoneLookup:update', params),
+      retryErrors: (params: any) => ipcRenderer.invoke('phoneLookup:retryErrors', params),
+      export: (params: any) => ipcRenderer.invoke('phoneLookup:export', params),
+      delete: (params: any) => ipcRenderer.invoke('phoneLookup:delete', params),
+      /** A job's progress changed; returns the unsubscribe function. */
+      onChanged: (cb: (p: { jobId: number }) => void) => {
+        const sub = (_e: any, p: any) => cb(p);
+        ipcRenderer.on('phoneLookup:changed', sub);
+        return () => { ipcRenderer.removeListener('phoneLookup:changed', sub); };
+      },
+    },
     spread: {
       buildList: (params: any) => ipcRenderer.invoke('spread:buildList', params),
       getLists: () => ipcRenderer.invoke('spread:getLists'),

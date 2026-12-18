@@ -7,6 +7,8 @@ import { useEmployeeResync } from '@/hooks/accounts/useEmployeeResync';
 import { relayEventAccount, THREAD_LABELS_CHANGED_EVENT } from '@/lib/chat/realtime/relayUiEvents';
 import ipc, { buildZaloAuth } from '@/lib/ipc';
 import SpreadTab from '@/components/crm/spread/SpreadTab';
+import PhoneLookupTab from '@/components/crm/phoneLookup/PhoneLookupTab';
+import { useWorkspaceStore } from '@/store/app/workspaceStore';
 import { refreshStaleContacts } from '@/lib/contacts/contactRefresh';
 import CRMContactList from './contacts/CRMContactList';
 import CRMContactDetailPanel from './contacts/CRMContactDetailPanel';
@@ -294,8 +296,12 @@ export default function CRMPage() {
     } catch {}
   }, [activeAccountId, clearCRMRequestUnseen]);
 
+  // Background phone lookups run on the Boss machine's own Zalo connections: hidden in an employee workspace
+  const isEmployeeWorkspace = useWorkspaceStore(s => s.workspaces.find(w => w.id === s.activeWorkspaceId)?.type === 'remote');
+
   useEffect(() => {
     const disabledTabs: Record<string, boolean> = {
+      lookup: !channelCap.supportsPhoneLookupJobs || isEmployeeWorkspace,
       search: !channelCap.supportsCRMSearch,
       requests: !channelCap.supportsFriendRequest,
       campaigns: !channelCap.supportsCampaigns,
@@ -318,7 +324,7 @@ export default function CRMPage() {
       });
     }
     loadContacts(); loadCampaigns(); loadGroupCount(); loadRequestCount();
-  }, [activeAccountId]);
+  }, [activeAccountId, isEmployeeWorkspace]);
   // contactQuery changes on search / sort / any filter (including the conversations of the Zalo label being filtered) change
   useEffect(() => { loadContacts(); }, [contactQuery, store.page, store.pageSize]);
 
@@ -745,11 +751,12 @@ export default function CRMPage() {
       {/* Top bar */}
       <div className="flex items-center gap-3 px-5 py-3 border-b border-border flex-shrink-0 bg-card">
         <div className="flex bg-muted rounded-lg p-0.5">
-          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'spread', 'history'] as const).filter(t => {
+          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'spread', 'lookup', 'history'] as const).filter(t => {
             if (t === 'search') return channelCap.supportsCRMSearch;
             if (t === 'requests') return channelCap.supportsFriendRequest;
             if (t === 'campaigns') return channelCap.supportsCampaigns;
             if (t === 'spread') return channelCap.supportsSpreadCampaigns;
+            if (t === 'lookup') return channelCap.supportsPhoneLookupJobs && !isEmployeeWorkspace;
             if (t === 'history') return channelCap.supportsCRMHistory;
             if (t === 'groups') return channelCap.supportsCRMGroups;
             return true; // contacts always shown
@@ -782,6 +789,7 @@ export default function CRMPage() {
                 )
                 : t === 'campaigns' ? <>{trx('<0/> Chiến dịch{{v1}}', { 0: <CampaignIcon className="w-4 h-4 mr-2" />, v1: store.campaigns.length ? ` (${store.campaigns.length})` : '' })}</>
                 : t === 'spread' ? <>{trx('<0/> Chiến dịch rải', { 0: <CampaignIcon className="w-4 h-4 mr-2" /> })}</>
+                : t === 'lookup' ? <>{trx('<0/> Tra SĐT', { 0: <SearchIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'history' ? <>{trx('<0/> Lịch sử', { 0: <ClipboardListIcon className="w-4 h-4 mr-2" /> })}</>
                 : t}
             </button>
@@ -914,6 +922,9 @@ export default function CRMPage() {
 
           {/* ── Spread tab ── */}
           {store.tab === 'spread' && <SpreadTab />}
+
+          {/* ── Background phone lookup tab ── */}
+          {store.tab === 'lookup' && <PhoneLookupTab />}
 
           {/* ── History tab ── */}
           {store.tab === 'history' && (
