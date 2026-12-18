@@ -20,6 +20,7 @@ import {
 import { CampaignProgressBar, CampaignTypeTile, STATUS_TEXT } from './CampaignParts';
 import { tr } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
+import { useSpreadNames } from '../spread/useSpreadNames';
 
 interface CampaignListProps {
   campaigns: CRMCampaign[];
@@ -50,6 +51,7 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState<StatusFilter>('all');
   const [page, setPage] = useState(0);
+  const spreadNames = useSpreadNames(campaigns.some(c => c.spread_id));
 
   const counts = useMemo(() => {
     const result: Record<StatusFilter, number> = { all: campaigns.length, draft: 0, active: 0, paused: 0, done: 0 };
@@ -133,6 +135,7 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
           const active = activeId === c.id;
           const autoStopped = isCampaignAutoStopped(c);
           const resumeAt = campaignScheduledResumeAt(c);
+          const spreadChild = !!c.spread_id;
           return (
             <div key={c.id} role="button" tabIndex={0} aria-current={active ? 'true' : undefined}
               onClick={() => onSelect(c.id)}
@@ -159,13 +162,13 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
                         <MoreDotsIcon className="h-4 w-4" />
                       </button>
                     }>
-                      {status === 'draft' && (
+                      {!spreadChild && status === 'draft' && (
                         <DropdownMenuItem icon={<PlayIcon className="h-4 w-4" />} onSelect={() => onUpdateStatus(c.id, 'active')}>{tr('Bắt đầu')}</DropdownMenuItem>
                       )}
-                      {status === 'active' && (
+                      {!spreadChild && status === 'active' && (
                         <DropdownMenuItem icon={<PauseIcon className="h-4 w-4" />} onSelect={() => onUpdateStatus(c.id, 'paused')}>{tr('Tạm dừng')}</DropdownMenuItem>
                       )}
-                      {status === 'paused' && (
+                      {!spreadChild && status === 'paused' && (
                         <DropdownMenuItem icon={<PlayIcon className="h-4 w-4" />} onSelect={() => onUpdateStatus(c.id, 'active')}>{tr('Tiếp tục')}</DropdownMenuItem>
                       )}
                       <DropdownMenuItem icon={<CopyIcon className="h-4 w-4" />} onSelect={() => onClone(c.id)}>{tr('Nhân bản')}</DropdownMenuItem>
@@ -187,6 +190,9 @@ export default function CampaignList({ campaigns, loading, activeId, onSelect, o
                   <span aria-hidden="true">·</span>
                   <span className="shrink-0 tabular-nums">{trx('{{total_contacts}} liên hệ', { total_contacts: c.total_contacts })}</span>
                 </p>
+                {spreadChild && (
+                  <p className="mt-0.5 truncate text-11 text-primary">{tr('Thuộc chiến dịch rải {{name}}', { name: spreadNames[Number(c.spread_id)] || '' })}</p>
+                )}
                 {c.total_contacts > 0 && (
                   <div className="mt-2 flex items-center gap-2">
                     <CampaignProgressBar total={c.total_contacts} sent={c.sent_count} failed={c.failed_count} className="h-1 flex-1" />

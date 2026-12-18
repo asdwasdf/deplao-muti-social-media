@@ -57,6 +57,8 @@ export interface CRMCampaign {
   pending_count: number;
   failed_count: number;
   sent_today_count: number;    // computed: sent today
+  /** Set on a child campaign of a multi-account spread campaign */
+  spread_id?: number | null;
 }
 
 export interface CRMContact {
@@ -77,7 +79,7 @@ export interface CRMContact {
   info_refreshed_at?: number;
 }
 
-export type CRMTabView = 'contacts' | 'campaigns' | 'history' | 'groups' | 'search' | 'requests';
+export type CRMTabView = 'contacts' | 'campaigns' | 'history' | 'groups' | 'search' | 'requests' | 'spread';
 
 export type ContactTypeFilter = 'friend' | 'group' | 'non_friend' | 'has_phone' | 'has_notes';
 

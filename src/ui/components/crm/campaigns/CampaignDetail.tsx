@@ -61,6 +61,7 @@ import { stopAfterFailuresLabel } from '../../../../shared/crm/campaignAutoStop'
 import type { Channel } from '../../../../configs/channels/channelConfig';
 import { tr, appLocale } from '../../../../shared/i18n';
 import { trx } from '@/lib/i18n/trx';
+import { useSpreadNames } from '../spread/useSpreadNames';
 
 interface LocalLabelItem {
   id: number;
@@ -320,7 +321,10 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
   const contactsReady = contactsFor === campaign.id;
   const status = campaignStatusOf(campaign.status);
   const type = campaignTypeOf(campaign.campaign_type);
-  const editable = status === 'draft' || status === 'paused';
+  // A child of a spread campaign is driven from the spread screen: no start / pause / edit here.
+  const spreadChild = !!campaign.spread_id;
+  const spreadNames = useSpreadNames(spreadChild);
+  const editable = !spreadChild && (status === 'draft' || status === 'paused');
   // Auto-stopped by consecutive errors: the "Tự dừng" (Auto-stopped) label + the reason under the title until Continue is clicked
   const autoStopped = isCampaignAutoStopped(campaign);
   const autoResumeAt = campaignScheduledResumeAt(campaign);
@@ -561,13 +565,13 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
             {editable && onUpdate && (
               <Button variant="outline" size="sm" leftIcon={<EditIcon className="h-4 w-4" />} onClick={() => setShowEdit(true)}>{tr('Sửa')}</Button>
             )}
-            {status === 'draft' && (
+            {!spreadChild && status === 'draft' && (
               <Button size="sm" leftIcon={<PlayIcon className="h-4 w-4" />} onClick={() => onStatusChange(campaign.id, 'active')}>{tr('Bắt đầu')}</Button>
             )}
-            {status === 'active' && (
+            {!spreadChild && status === 'active' && (
               <Button variant="secondary" size="sm" leftIcon={<PauseIcon className="h-4 w-4" />} onClick={() => onStatusChange(campaign.id, 'paused')}>{tr('Tạm dừng')}</Button>
             )}
-            {status === 'paused' && (
+            {!spreadChild && status === 'paused' && (
               <Button size="sm" leftIcon={<PlayIcon className="h-4 w-4" />} onClick={() => onStatusChange(campaign.id, 'active')}>{tr('Tiếp tục')}</Button>
             )}
     </div>
@@ -586,6 +590,7 @@ export default function CampaignDetail({ campaign, zaloId, channel, allLabels, l
               <Badge size="sm" variant={statusMeta.tone} dot>{statusMeta.label}</Badge>
               <Badge size="sm" variant="outline" className="font-normal text-muted-foreground">{CAMPAIGN_TYPE_LABEL[type]}</Badge>
             </div>
+            {spreadChild && <p className="mt-1 text-xs text-primary">{tr('Thuộc chiến dịch rải {{name}}', { name: spreadNames[Number(campaign.spread_id)] || '' })}</p>}
             {narrow && headerActions}
             <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
               <MetaItem icon={<ClockIcon className="h-3.5 w-3.5" />} title={tr('Thời gian chờ ngẫu nhiên giữa hai liên hệ')}>

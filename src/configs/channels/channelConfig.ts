@@ -80,6 +80,8 @@ export interface ChannelCapability {
   supportsQuickMessages: boolean;
   supportsInviteToGroup: boolean;
   supportsCampaigns: boolean;
+  /** Multi-account spread campaigns (audience lists + sender rotation). Zalo only. */
+  supportsSpreadCampaigns: boolean;
 
   // ─── Sign in ─────────────────────────────────────────────
   loginMethods: ('qr' | 'cookie' | 'auth_json' | 'credentials' | 'phone_otp' | 'pair_code')[];
@@ -155,6 +157,7 @@ export const CHANNEL_CONFIG: Record<Channel, ChannelCapability> = {
     supportsQuickMessages: true,
     supportsInviteToGroup: true,
     supportsCampaigns: true,
+    supportsSpreadCampaigns: true,
     quickMessageSyncMode: 'remote',
   },
 
@@ -225,6 +228,7 @@ export const CHANNEL_CONFIG: Record<Channel, ChannelCapability> = {
     supportsInviteToGroup: false,
     // Message campaigns only (CRMQueueService): the Facebook API here has no friend request / group invite campaign action.
     supportsCampaigns: true,
+    supportsSpreadCampaigns: false,
     quickMessageSyncMode: 'local',
   },
 
@@ -294,6 +298,7 @@ export const CHANNEL_CONFIG: Record<Channel, ChannelCapability> = {
     supportsInviteToGroup: true,     // Bot API: invite link
     // Only run message campaigns to the chats the Bot knows.
     supportsCampaigns: true,
+    supportsSpreadCampaigns: false,
     quickMessageSyncMode: 'local',
 
     loginMethods: ['credentials'],  // botToken
@@ -363,6 +368,7 @@ export const CHANNEL_CONFIG: Record<Channel, ChannelCapability> = {
     supportsQuickMessages: true,     // Local-only feature
     supportsInviteToGroup: true,
     supportsCampaigns: true,
+    supportsSpreadCampaigns: false,
     quickMessageSyncMode: 'local',
 
     loginMethods: ['phone_otp'],
@@ -425,6 +431,7 @@ export const CHANNEL_CONFIG: Record<Channel, ChannelCapability> = {
     supportsQuickMessages: true,
     supportsInviteToGroup: true,
     supportsCampaigns: true,
+    supportsSpreadCampaigns: false,
     loginMethods: ['qr', 'pair_code'],
     quickMessageSyncMode: 'local',
   },
@@ -486,6 +493,7 @@ export const CHANNEL_CONFIG: Record<Channel, ChannelCapability> = {
     supportsQuickMessages: true,
     supportsInviteToGroup: true,
     supportsCampaigns: true,
+    supportsSpreadCampaigns: false,
     loginMethods: ['credentials'],
     quickMessageSyncMode: 'local',
   },

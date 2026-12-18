@@ -6,6 +6,7 @@ import DataAccessor, { isReadFailure } from '@/lib/data/DataAccessor';
 import { useEmployeeResync } from '@/hooks/accounts/useEmployeeResync';
 import { relayEventAccount, THREAD_LABELS_CHANGED_EVENT } from '@/lib/chat/realtime/relayUiEvents';
 import ipc, { buildZaloAuth } from '@/lib/ipc';
+import SpreadTab from '@/components/crm/spread/SpreadTab';
 import { refreshStaleContacts } from '@/lib/contacts/contactRefresh';
 import CRMContactList from './contacts/CRMContactList';
 import CRMContactDetailPanel from './contacts/CRMContactDetailPanel';
@@ -298,6 +299,7 @@ export default function CRMPage() {
       search: !channelCap.supportsCRMSearch,
       requests: !channelCap.supportsFriendRequest,
       campaigns: !channelCap.supportsCampaigns,
+      spread: !channelCap.supportsSpreadCampaigns,
       history: !channelCap.supportsCRMHistory,
       groups: !channelCap.supportsCRMGroups,
     };
@@ -743,10 +745,11 @@ export default function CRMPage() {
       {/* Top bar */}
       <div className="flex items-center gap-3 px-5 py-3 border-b border-border flex-shrink-0 bg-card">
         <div className="flex bg-muted rounded-lg p-0.5">
-          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'history'] as const).filter(t => {
+          {(['search', 'contacts', 'groups', 'requests', 'campaigns', 'spread', 'history'] as const).filter(t => {
             if (t === 'search') return channelCap.supportsCRMSearch;
             if (t === 'requests') return channelCap.supportsFriendRequest;
             if (t === 'campaigns') return channelCap.supportsCampaigns;
+            if (t === 'spread') return channelCap.supportsSpreadCampaigns;
             if (t === 'history') return channelCap.supportsCRMHistory;
             if (t === 'groups') return channelCap.supportsCRMGroups;
             return true; // contacts always shown
@@ -778,6 +781,7 @@ export default function CRMPage() {
                   </span>
                 )
                 : t === 'campaigns' ? <>{trx('<0/> Chiến dịch{{v1}}', { 0: <CampaignIcon className="w-4 h-4 mr-2" />, v1: store.campaigns.length ? ` (${store.campaigns.length})` : '' })}</>
+                : t === 'spread' ? <>{trx('<0/> Chiến dịch rải', { 0: <CampaignIcon className="w-4 h-4 mr-2" /> })}</>
                 : t === 'history' ? <>{trx('<0/> Lịch sử', { 0: <ClipboardListIcon className="w-4 h-4 mr-2" /> })}</>
                 : t}
             </button>
@@ -907,6 +911,9 @@ export default function CRMPage() {
               </div>
             </>
           )}
+
+          {/* ── Spread tab ── */}
+          {store.tab === 'spread' && <SpreadTab />}
 
           {/* ── History tab ── */}
           {store.tab === 'history' && (
