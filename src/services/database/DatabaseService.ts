@@ -9330,15 +9330,89 @@ class DatabaseService {
         } catch (err: any) { Logger.error(`[DB] getSpreadCampaign: ${err.message}`); return null; }
     }
 
-    /** Sets the spread status and mirrors it onto its child campaigns ('done' is what finished ordinary campaigns use). */
-    public setSpreadStatus(id: number, s: SpreadCampaign['status']): void {
+    /**
+     * Sets the spread status and applies it to the child campaigns:
+     * 'paused' pauses only active children; 'done' closes every child; 'active' re-activates only children currently 'paused'
+     * (auto-stopped ones included, their auto-stop fields cleared) and never a 'done' one (a removed sender stays out).
+     * Returns the owner zalo ids of the re-activated children.
+     */
+    public setSpreadStatus(id: number, s: SpreadCampaign['status']): string[] {
+        if (!this.initialized) return [];
+        try {
+            return this.transaction(() => {
+                const now = Date.now();
+                this.run(`UPDATE crm_spread_campaigns SET status=? WHERE id=?`, [s, id]);
+                if (s === 'paused') {
+                    this.run(`UPDATE crm_campaigns SET status='paused', updated_at=? WHERE spread_id=? AND status='active'`, [now, id]);
+                    return [];
+                }
+                if (s === 'done') {
+                    this.run(`UPDATE crm_campaigns SET status='done', updated_at=? WHERE spread_id=?`, [now, id]);
+                    return [];
+                }
+                const owners = this.query<any>(`SELECT DISTINCT owner_zalo_id FROM crm_campaigns WHERE spread_id=? AND status='paused'`, [id]).map(r => String(r.owner_zalo_id));
+                this.run(
+                    `UPDATE crm_campaigns SET status='active', consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=?
+                     WHERE spread_id=? AND status='paused'`,
+                    [now, id],
+                );
+                return owners;
+            });
+        } catch (err: any) { Logger.error(`[DB] setSpreadStatus: ${err.message}`); return []; }
+    }
+
+    /** Child campaigns of a spread, one per sender account. */
+    public getSpreadChildren(spreadId: number): Array<{ id: number; owner_zalo_id: string; status: string; auto_stop_reason: string; daily_send_limit: number }> {
+        if (!this.initialized) return [];
+        try {
+            return this.query<any>(
+                `SELECT id, owner_zalo_id, status, COALESCE(auto_stop_reason,'') AS auto_stop_reason, daily_send_limit FROM crm_campaigns WHERE spread_id=? ORDER BY id`,
+                [spreadId],
+            );
+        } catch (err: any) { Logger.error(`[DB] getSpreadChildren: ${err.message}`); return []; }
+    }
+
+    public getSpreadTargets(spreadId: number): SpreadTarget[] {
+        if (!this.initialized) return [];
+        try {
+            return this.query<SpreadTarget>(`SELECT * FROM crm_spread_targets WHERE spread_id=? ORDER BY id`, [spreadId]);
+        } catch (err: any) { Logger.error(`[DB] getSpreadTargets: ${err.message}`); return []; }
+    }
+
+    /**
+     * Adds a sender to a spread. A non-done child of that account is re-activated (auto-stop cleared); otherwise a new active
+     * child copies the template, limits and delays from an existing child. Returns the child campaign id (0 on failure).
+     */
+    public addSpreadChild(spreadId: number, zaloId: string): number {
+        if (!this.initialized) return 0;
+        try {
+            return this.transaction(() => {
+                const now = Date.now();
+                const mine = this.queryOne<any>(`SELECT id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id=? AND status<>'done' ORDER BY id LIMIT 1`, [spreadId, zaloId]);
+                if (mine) {
+                    this.run(
+                        `UPDATE crm_campaigns SET status='active', consecutive_failures=0, auto_stop_reason='', auto_stopped_at=0, auto_resume_at=0, updated_at=? WHERE id=?`,
+                        [now, mine.id],
+                    );
+                    return Number(mine.id);
+                }
+                const tpl = this.queryOne<any>(`SELECT * FROM crm_campaigns WHERE spread_id=? ORDER BY id LIMIT 1`, [spreadId]);
+                if (!tpl) throw new Error('spread has no child to copy from');
+                return this.runInsert(
+                    `INSERT INTO crm_campaigns (owner_zalo_id, channel, name, template_message, campaign_type, status, delay_seconds, delay_min_seconds, delay_max_seconds, daily_send_limit, daily_start_time, spread_id, created_at, updated_at)
+                     VALUES (?, 'zalo', ?, ?, 'message', 'active', ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [zaloId, tpl.name, tpl.template_message, tpl.delay_seconds, tpl.delay_min_seconds, tpl.delay_max_seconds, tpl.daily_send_limit, tpl.daily_start_time, spreadId, now, now],
+                );
+            });
+        } catch (err: any) { Logger.error(`[DB] addSpreadChild: ${err.message}`); return 0; }
+    }
+
+    /** The account leaves the spread for good: its child campaign becomes 'done'. */
+    public closeSpreadChild(spreadId: number, zaloId: string): void {
         if (!this.initialized) return;
         try {
-            this.transaction(() => {
-                this.run(`UPDATE crm_spread_campaigns SET status=? WHERE id=?`, [s, id]);
-                this.run(`UPDATE crm_campaigns SET status=?, updated_at=? WHERE spread_id=?`, [s, Date.now(), id]);
-            });
-        } catch (err: any) { Logger.error(`[DB] setSpreadStatus: ${err.message}`); }
+            this.run(`UPDATE crm_campaigns SET status='done', updated_at=? WHERE spread_id=? AND owner_zalo_id=?`, [Date.now(), spreadId, zaloId]);
+        } catch (err: any) { Logger.error(`[DB] closeSpreadChild: ${err.message}`); }
     }
 
     public getSentSpreadTargetsForSender(zaloId: string): Array<{ id: number; global_id: string; claimedUid: string; sentAt: number; status: string }> {

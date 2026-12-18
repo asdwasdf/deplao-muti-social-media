@@ -788,8 +788,7 @@ class CRMQueueService {
                 if (spreadDone === true) {
                     const spreadId = Number((db.getCRMCampaign(campaignId) as any)?.spread_id) || 0;
                     db.setSpreadStatus(spreadId, 'done');
-                    siblingOwners = db.query<any>(`SELECT DISTINCT owner_zalo_id FROM crm_campaigns WHERE spread_id=? AND owner_zalo_id<>?`, [spreadId, zaloId])
-                        .map(r => r.owner_zalo_id);
+                    siblingOwners = [...new Set(db.getSpreadChildren(spreadId).map(r => r.owner_zalo_id).filter(o => o !== zaloId))];
                 }
                 db.updateCRMCampaignStatus(campaignId, 'done');
                 db.save();
